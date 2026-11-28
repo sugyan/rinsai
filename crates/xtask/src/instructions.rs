@@ -235,13 +235,13 @@ fn measure(args: &Args) -> Result<(), String> {
     let log_path = write_log(args, candidate, baseline, &toolchain, &games, &report)?;
     println!(
         "candidate/baseline at {} nodes: {:.5} [{:.5}, {:.5}] (95%, {RESAMPLES} resamples of the \
-         {} games {} positions were drawn from, of the {} the games searched)",
+         {} games the positions came from; the {} games searched {} positions)",
         args.nodes,
         report.ratio,
         report.interval.0,
         report.interval.1,
         by_game(&report.samples, &report.pairs).len(),
-        report.pairs.len(),
+        games.len(),
         pool.len()
     );
     match &report.matched {

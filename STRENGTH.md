@@ -67,14 +67,16 @@ raised to match work, before the first game:
 ⚠️ **The ratio moves with the stage of the game**, from 0.83× in the twenty
 plies after the opening to 0.99× past +120, so a sample has to weight the
 stages as a gate's moves do. In the twenty-ply bands up to +80, then +80 to
-+120, then past it, those games put 21, 16, 15, 14, 19 and 15% of their
-positions, and this run 21, 16, 15, 13, 18 and 17% of its moves.
++120, then past it, this run put 21, 16, 15, 13, 18 and 17% of its moves, and
+the games the positions were drawn from 21, 16, 15, 14, 19 and 15% of
+theirs; the 120 drawn split 15, 22, 21, 22, 20 and 20. Weighted to this run's
+moves instead, the ratio is 0.902, inside the interval.
 
 ⚠️ **Each position was counted on an empty table**, where a gate's engine
 searches every move after its first on the table its earlier searches
 filled. On 59 of the positions, counting each after the same side's
 previous search put the ratio at 0.986× the cold one [0.973, 0.998]; on 15,
-warming by three searches moved it the other way. The spread is a few
+after the previous three, at 1.015× [0.991, 1.045]. The spread is a few
 percent of the budget, and #103 is where how to count is decided.
 
 ⚠️ **Instructions, not time**, as for 8a.
@@ -85,8 +87,8 @@ about +15 to +54, and stopping on a pass biases it upward.
 
 The LLR first crossed +2.944 at the 379th pair to land, and the three that
 landed after it took it to +3.005. A start at the same budget and seed was
-stopped at its sixth pair, before either bound, while the table question
-was checked; this run replayed its twelve games move for move.
+stopped at its sixth pair, before either bound; this run replayed its twelve
+games move for move.
 
 It ran on a cloud container beside the branch's work, which CLAUDE.md permits
 for a fixed-node queue. The session supervised it throughout, and it was not
@@ -114,16 +116,11 @@ The counts above were recomputed from `run.jsonl` rather than read off the
 harness's summary, and agree to the digit, LLR included.
 
 ⚠️ **The budget gave the candidate more work, not equal work.** It came from
-`xtask instructions` at `ad88e39`, whose 120 positions sat at fixed offsets
-of 0 to 80 plies past the opening, one per pair, with the opening standing
-in for a game that ended near its offset: 56 of them were openings, and none
-was past +80, where 31.0% of this run's moves were. The ratio rises with the
-stage — on those positions 0.813× within 20 plies of the opening, then
-0.836×, 0.883×, 0.901× and 0.970× in the next four twenty-ply bands — so
-that sample put it at 0.851 [0.834, 0.869] and the budget at 345 309. The
-entry above's sample puts 345 309 at 1.04× the baseline's instructions,
-scaling its ratio by the budgets, which its measure-back bears out within
-0.0001.
+`xtask instructions` at `ad88e39`, whose 120 positions, one per pair,
+included 56 openings and none past +80, where 31.0% of this run's moves
+were. That sample put the ratio at 0.851 [0.834, 0.869] and the budget at
+345 309; the entry above's sample puts 345 309 at 1.04× the baseline's
+instructions, scaling its ratio by the budgets.
 
 The LLR first crossed +2.944 at the 170th pair to land, and the three pairs
 that landed after it took it to +3.040.
