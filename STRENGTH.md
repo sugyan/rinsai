@@ -27,6 +27,111 @@ it like any other.
 
 ## E1 — classical search, one feature at a time
 
+### Item 4 — null-move pruning, at matched work — **pass**
+
+H1 accepted at elo0 = 0 / elo1 = 10.
+
+```
+pairs 382 | games 764 | candidate W-D-L 302-235-227
+pent [36, 22, 229, 21, 74] | llr +3.005 | score 54.91% (elo +34.2 est)
+```
+
+| | |
+|---|---|
+| candidate | `ebcf9c2` |
+| baseline | `ad88e39`, whose engine plays as `8bd230c`'s |
+| `bench` | candidate 200 401, baseline 208 270 — both read off the binaries that played, before the run |
+| control | `--candidate-nodes 322415 --baseline-nodes 300000 --gain` (elo0 = 0 / elo1 = 10), α = β = 0.05, concurrency 3, `--max-pairs 3000` |
+| openings | `openings-v3.sfen`, seed 1, 382 distinct openings for 382 pairs |
+| endings | 525 checkmates, 229 千日手, 6 at the 512-ply move limit, 4 入玉宣言 |
+
+The counts above were recomputed from `run.jsonl` rather than read off the
+harness's summary, and agree to the digit, LLR included.
+
+**Why the budgets differ.** Under the pass an equal node count is not equal
+work, and here the candidate's node is the cheaper one, so its budget was
+raised to match work, before the first game:
+
+- The instrument is callgrind's instruction count, as for 8a, read by
+  `xtask instructions` at `7f1d903`.
+- Per 300 000-node move the candidate took 0.906× the baseline's
+  instructions, as Σ over 120 positions drawn uniformly from the 11 197 that
+  a side moved from in 120 games of the baseline against itself — one per
+  pair of this run's first 120, at the gate's budget — at `USI_Hash` 256 on
+  x86_64. Resampling the 67 games the positions came from gives a 95%
+  interval of [0.879, 0.930].
+- The budget is 300 000 divided by that interval's upper end, 0.93048 before
+  rounding, and rounded down. Measured back at it, the candidate takes
+  0.973× the baseline's instructions [0.945, 0.999].
+
+⚠️ **The ratio moves with the stage of the game**, from 0.83× in the twenty
+plies after the opening to 0.99× past +120, so a sample has to weight the
+stages as a gate's moves do. In the twenty-ply bands up to +80, then +80 to
++120, then past it, those games put 21, 16, 15, 14, 19 and 15% of their
+positions, and this run 21, 16, 15, 13, 18 and 17% of its moves.
+
+⚠️ **Each position was counted on an empty table**, where a gate's engine
+searches every move after its first on the table its earlier searches
+filled. On 59 of the positions, counting each after the same side's
+previous search put the ratio at 0.986× the cold one [0.973, 0.998]; on 15,
+warming by three searches moved it the other way. The spread is a few
+percent of the budget, and #103 is where how to count is decided.
+
+⚠️ **Instructions, not time**, as for 8a.
+
+⚠️ **What this pass says: at matched work, the pass buys more than it
+costs.** The +34.2 is a point estimate; a 95% interval on these pairs is
+about +15 to +54, and stopping on a pass biases it upward.
+
+The LLR first crossed +2.944 at the 379th pair to land, and the three that
+landed after it took it to +3.005. A start at the same budget and seed was
+stopped at its sixth pair, before either bound, while the table question
+was checked; this run replayed its twelve games move for move.
+
+It ran on a cloud container beside the branch's work, which CLAUDE.md permits
+for a fixed-node queue. The session supervised it throughout, and it was not
+interrupted.
+
+### Item 4 — null-move pruning, at a budget an opening-heavy sample set — **pass, not the gate of record**
+
+H1 accepted at elo0 = 0 / elo1 = 10.
+
+```
+pairs 173 | games 346 | candidate W-D-L 158-91-97
+pent [8, 10, 106, 11, 38] | llr +3.040 | score 58.82% (elo +61.9 est)
+```
+
+| | |
+|---|---|
+| candidate | `ebcf9c2` |
+| baseline | `ad88e39`, whose engine plays as `8bd230c`'s |
+| `bench` | candidate 200 401, baseline 208 270 — both read off the binaries that played, before the run |
+| control | `--candidate-nodes 345309 --baseline-nodes 300000 --gain` (elo0 = 0 / elo1 = 10), α = β = 0.05, concurrency 3, `--max-pairs 3000` |
+| openings | `openings-v3.sfen`, seed 1, 173 distinct openings for 173 pairs |
+| endings | 254 checkmates, 90 千日手, 1 at the 512-ply move limit, 1 入玉宣言 |
+
+The counts above were recomputed from `run.jsonl` rather than read off the
+harness's summary, and agree to the digit, LLR included.
+
+⚠️ **The budget gave the candidate more work, not equal work.** It came from
+`xtask instructions` at `ad88e39`, whose 120 positions sat at fixed offsets
+of 0 to 80 plies past the opening, one per pair, with the opening standing
+in for a game that ended near its offset: 56 of them were openings, and none
+was past +80, where 31.0% of this run's moves were. The ratio rises with the
+stage — on those positions 0.813× within 20 plies of the opening, then
+0.836×, 0.883×, 0.901× and 0.970× in the next four twenty-ply bands — so
+that sample put it at 0.851 [0.834, 0.869] and the budget at 345 309. The
+entry above's sample puts 345 309 at 1.04× the baseline's instructions,
+scaling its ratio by the budgets, which its measure-back bears out within
+0.0001.
+
+The LLR first crossed +2.944 at the 170th pair to land, and the three pairs
+that landed after it took it to +3.040.
+
+It ran on a cloud container beside the branch's work, which CLAUDE.md permits
+for a fixed-node queue. The session supervised it throughout, and it was not
+interrupted.
+
 ### Item 8a at equal work — instruction-matched fixed nodes — **pass**
 
 H1 accepted at elo0 = 0 / elo1 = 10.
