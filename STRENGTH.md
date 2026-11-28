@@ -68,9 +68,9 @@ raised to match work, before the first game:
 plies after the opening to 0.99× past +120, so a sample has to weight the
 stages as a gate's moves do. In the twenty-ply bands up to +80, then +80 to
 +120, then past it, this run put 21, 16, 15, 13, 18 and 17% of its moves, and
-the games the positions were drawn from 21, 16, 15, 14, 19 and 15% of
-theirs; the 120 drawn split 15, 22, 21, 22, 20 and 20. Weighted to this run's
-moves instead, the ratio is 0.902, inside the interval.
+the 120 games the positions were drawn from 21, 16, 15, 14, 19 and 15% of
+theirs; the 120 positions drawn split 15, 22, 21, 22, 20 and 20. Weighted to
+this run's moves instead, the ratio is 0.902, inside the interval.
 
 ⚠️ **Each position was counted on an empty table**, where a gate's engine
 searches every move after its first on the table its earlier searches
