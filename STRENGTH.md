@@ -173,6 +173,14 @@ before the first game:
 can measure reproducibly; a real-time gate on the development machine is what
 it stands in for, and none has run.
 
+⚠️ **The sample is the kind item 4's first gate was found to skew**, one
+position per pair at fixed offsets past the opening. Re-measured by
+`xtask instructions` at `d5472a4`, which draws uniformly from 120 games of
+the baseline against itself and resamples by game, the ratio is 1.370
+[1.314, 1.438] and names 208 659 nodes, where the candidate takes 0.941× the
+baseline's instructions [0.905, 0.984]. 203 400 left it fewer nodes still, so
+the gate was matched against the candidate, not for it, and the pass stands.
+
 ⚠️ **What this pass says: at matched work, 8a's tree buys more than its skips
 cost.** The +35.5 is a point estimate; a 95% interval on these pairs is about
 +16 to +55, and stopping on a pass biases it upward.
