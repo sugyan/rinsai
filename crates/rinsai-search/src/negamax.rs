@@ -2806,8 +2806,8 @@ mod tests {
     ///
     /// ⚠️ **A ceiling can only catch a reduction that stopped happening.**
     /// Deleting the verification search, dropping the promotion exemption at
-    /// the reduction's call, and passing `false` there for the check exemption
-    /// each leave this count at 10 283, and none of them is red here. The
+    /// the reduction's call, and passing `false` there for `gives_check` each
+    /// leave this count at 10 283, and none of them is red here. The
     /// frozen `bench` counts catch all three, and the test below the first.
     #[test]
     fn late_quiet_moves_are_searched_a_ply_shallower() {
@@ -3040,7 +3040,7 @@ mod tests {
     /// sort in `order_captures`, at 3 974.
     ///
     /// ⚠️ **It cannot see the depth-2 half.** Taking futility back to depth 1
-    /// gives 4 068, below the reduction's 5 442 that the ceiling has to stay
+    /// gives 4 068, below the highest of those, which the ceiling has to stay
     /// above, so no ceiling on this fixture catches it; the frozen `bench`
     /// counts do, and so does
     /// [`a_killer_is_searched_before_the_quiet_moves_around_it`].
