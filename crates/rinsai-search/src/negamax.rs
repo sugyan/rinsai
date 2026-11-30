@@ -1,7 +1,7 @@
 //! Iterative-deepening negamax with alpha-beta pruning, over a quiescence
 //! search that resolves captures.
 //!
-//! Three things to know before reading:
+//! Four things to know before reading:
 //!
 //! * ⚠️ **There are two negation seams, not one.**
 //!   [`NegamaxSearcher::child`] is the only place an *interior* node's child is
@@ -33,6 +33,7 @@ use crate::futility;
 use crate::game::HistoryEntry;
 use crate::info::SearchInfo;
 use crate::moves::{MAX_LEGAL_MOVES, MoveBuf};
+use crate::null;
 use crate::ordering::{self, HistoryTable};
 use crate::reduction;
 use crate::repetition;
@@ -369,8 +370,8 @@ pub struct NegamaxSearcher<C = RealClock> {
     /// being true because the clock moved. `usinewgame` is what clears it.
     tt: Table,
     /// Every position on the way to the current node, oldest first: the game's
-    /// own history, then one entry per move the search has played. What
-    /// [`repetition::verdict`] reads.
+    /// own history, then one entry per move or pass the search has played.
+    /// What [`repetition::verdict`] reads.
     ///
     /// ⚠️ **Extended at interior nodes only, and [`Self::qsearch`] is a hole in
     /// it on purpose.** Quiescence is most of the tree, so keeping the push
@@ -388,6 +389,17 @@ pub struct NegamaxSearcher<C = RealClock> {
     /// would be a fourth occurrence this search does not see. It is the same
     /// family as the imprecisions [`Self::qsearch`]'s own doc lists.
     path: Vec<HistoryEntry>,
+    /// The index in [`Self::path`] of the oldest entry a repetition may count:
+    /// the latest pass on the way to the current node, or 0.
+    ///
+    /// A pass is not a move, so a position before it and one after it are not
+    /// two occurrences in any game, and [`Self::verdict`] reads the path from
+    /// here up.
+    ///
+    /// ⚠️ **Nothing goes red if [`Self::pass`] stops raising it.**
+    /// `a_repetition_never_counts_a_position_from_before_a_pass` pins what is
+    /// read from it, and nothing pins what is written.
+    pass_floor: usize,
     /// The depth the current iteration started at, read only by
     /// [`Self::negamax`]'s assertion of the extension's bound.
     iteration: Depth,
@@ -445,6 +457,7 @@ impl<C: Clock> NegamaxSearcher<C> {
             history: HistoryTable::new(),
             tt: Table::new(mb),
             path: Vec::with_capacity(MAX_PLY),
+            pass_floor: 0,
             iteration: 0,
             nodes: 0,
             seldepth: 0,
@@ -531,6 +544,39 @@ impl<C: Clock> NegamaxSearcher<C> {
         improved.then_some(best)
     }
 
+    /// The search after this node passes: the opponent to move on the same
+    /// board, [`null::REDUCTION`] plies shallower than an ordinary child, on
+    /// the node's own window.
+    ///
+    /// ⚠️ **The pass goes on the path like a move.** That keeps the path
+    /// alternating side to move, which [`repetition::verdict`]'s walk relies
+    /// on, and keeps its top the node being searched, which [`Self::negamax`]'s
+    /// read of `in_check` relies on; kept off, it fires the assertion beside
+    /// that read. The floor rises to it for the search below and no longer.
+    fn pass(
+        &mut self,
+        board: &mut Position,
+        window: Window,
+        depth: Depth,
+        ply: usize,
+        budget: &Budget<'_>,
+    ) -> Score {
+        board.do_null_move();
+        self.path.push(HistoryEntry::of(board));
+        let floor = core::mem::replace(&mut self.pass_floor, self.path.len() - 1);
+        let score = self.child(board, window, null::depth(depth), ply + 1, budget);
+        self.pass_floor = floor;
+        self.path.pop();
+        board.undo_null_move();
+        score
+    }
+
+    /// Whether the current node ends the game by repetition, counting only
+    /// the positions since the latest pass.
+    fn verdict(&self) -> Option<repetition::Repetition> {
+        repetition::verdict(&self.path[self.pass_floor..])
+    }
+
     /// Searches one child and negates, dispatching between the interior node
     /// and quiescence.
     ///
@@ -547,13 +593,13 @@ impl<C: Clock> NegamaxSearcher<C> {
     /// before a test can reach it, which is why the assertion is at the
     /// boundary rather than in a test.
     ///
-    /// **It is also where 千日手 is decided.** Both callers push
+    /// **It is also where 千日手 is decided.** Every caller pushes
     /// [`Self::path`] immediately before calling this, so the position asked
-    /// about is the one just reached. Every node below the root is entered
-    /// through here, **the depth-1 iteration's children included** — that
-    /// iteration dispatches straight into [`Self::qsearch`], so a check at the
-    /// top of [`Self::negamax`] would leave the one search that always
-    /// completes unable to see the move that loses the game.
+    /// about is the one just reached. Every child of the root and of an
+    /// interior node is entered through here, **the depth-1 iteration's
+    /// included** — that iteration dispatches straight into [`Self::qsearch`],
+    /// so a check at the top of [`Self::negamax`] would leave the one search
+    /// that always completes unable to see the move that loses the game.
     ///
     /// ⚠️ **Returning here keeps the verdict node's own key out of the table,
     /// and nothing more.** The caller takes the returned score as its `best`
@@ -571,7 +617,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         let given = self.buf.len();
         let given_path = self.path.len();
 
-        if let Some(rep) = repetition::verdict(&self.path) {
+        if let Some(rep) = self.verdict() {
             // ⚠️ Nothing was searched at `ply`, so its line is whatever a
             // sibling left there. Without this the parent raises alpha and
             // `update_pv` grafts that stale tail on, publishing a variation
@@ -649,6 +695,58 @@ impl<C: Clock> NegamaxSearcher<C> {
             return hit.score;
         }
 
+        // Whether *this* node's side to move is in check, for the pass, the
+        // reduction, the extension and futility below. ⚠️ **Read off the path rather than
+        // from the board**: every way into this function pushes the node's own
+        // entry first, so the answer is already computed and paid for.
+        // ⚠️ **Checked by key**, so a path whose top is another position costs
+        // a fresh answer rather than handing over that position's.
+        let in_check = match self.path.last() {
+            Some(entry) if entry.key == key => entry.in_check,
+            _ => board.in_check(),
+        };
+        debug_assert_eq!(
+            self.path.last().map(|entry| entry.key),
+            Some(key),
+            "the top of the repetition path is not this node"
+        );
+
+        // One static evaluation per node at most, for whichever of the pass
+        // and futility asks first.
+        let mut evaluation = None;
+        let mut evaluate =
+            |board: &Position| *evaluation.get_or_insert_with(|| eval::evaluate(board));
+
+        // Before the moves are generated, which is most of what a pass saves.
+        // ⚠️ **So it cannot see a position with no legal move**, which is
+        // lost in shogi whether or not it is in check.
+        let scout = window.beta.get() - window.alpha.get() == 1;
+        if null::may_pass(depth, scout, in_check, window.beta, || evaluate(board)) {
+            // ⚠️ **Asserted rather than refused**: the node after a pass is
+            // on the negated window with the negated evaluation, which falls
+            // short of its beta by a point. That holds of an evaluation that
+            // reads the same from either side of a pass, and an evaluation
+            // with a side-to-move term would need a refusal here instead.
+            debug_assert_ne!(
+                self.pass_floor + 1,
+                self.path.len(),
+                "a pass answered a pass"
+            );
+            let score = self.pass(board, window, depth, ply, budget);
+            if self.stopped {
+                return Score::ZERO;
+            }
+            if score >= window.beta {
+                let score = null::cut(score, window.beta);
+                // ⚠️ **Filed at the node's own depth, though a pass established
+                // it on a shallower search**, so a later probe may cut on it
+                // where no pass is allowed. It errs high, the opposite way to
+                // a reduced fail-low.
+                self.tt.store(key, ply, depth, Bound::Lower, score, None);
+                return score;
+            }
+        }
+
         let base = self.buf.generate(board);
         if self.buf.len() == base {
             // Shogi has no stalemate, so no legal move is mate — no `in_check`
@@ -682,25 +780,6 @@ impl<C: Clock> NegamaxSearcher<C> {
         self.buf.order_history(quiets_from, board, &self.history);
         self.buf.order_killers(quiets_from, self.stack[ply].killers);
 
-        // Whether *this* node's side to move is in check, for the reduction,
-        // the extension and futility below. ⚠️ **Read off the path rather than from the
-        // board**: `child` is the only way into this function, and no move is
-        // dispatched through it without its own entry having been pushed first,
-        // so the answer is already computed and paid for. `board.in_check()`
-        // would buy it twice.
-        //
-        // ⚠️ **The invariant is "the top of the path is this node", not "every
-        // call site pushes".** The two searches below dispatch again on the
-        // entry the first push left, and null-move pruning is the change
-        // that would break the invariant outright — a pass kept off the path
-        // makes `last()` the position before it, whose `in_check` is the other
-        // side's. The assertion is what says so, and only in debug.
-        let in_check = self.path.last().is_some_and(|entry| entry.in_check);
-        debug_assert_eq!(
-            in_check,
-            board.in_check(),
-            "the last entry on the repetition path is not this node's"
-        );
         // Evaluated once, at the first quiet move: a node that cuts off on its
         // transposition move or a capture never pays for it.
         let mut futility_bound = None;
@@ -714,9 +793,8 @@ impl<C: Clock> NegamaxSearcher<C> {
             let mv = self.buf.get(i);
             let quiet = self.buf.is_quiet(i, quiets_from);
             let bound = if quiet {
-                *futility_bound.get_or_insert_with(|| {
-                    futility::bound(depth, in_check, || eval::evaluate(board))
-                })
+                *futility_bound
+                    .get_or_insert_with(|| futility::bound(depth, in_check, || evaluate(board)))
             } else {
                 None
             };
@@ -735,7 +813,7 @@ impl<C: Clock> NegamaxSearcher<C> {
             // negative.
             if let Some(bound) = bound
                 && futility::prunes(bound, window.alpha, gives_check)
-                && (bound >= Score::ZERO || repetition::verdict(&self.path).is_none())
+                && (bound >= Score::ZERO || self.verdict().is_none())
             {
                 self.path.pop();
                 board.undo_move(mv, undo);
@@ -760,6 +838,14 @@ impl<C: Clock> NegamaxSearcher<C> {
             // What every search of `mv` below runs at, the reduced one aside.
             let full = depth - 1 + extension::extension(gives_check, in_check);
             let taken = reduction::reduction(depth, i - base, quiet, gives_check, in_check);
+            // ⚠️ **Two of the exemptions are wired by the arguments above, and
+            // passing the wrong one makes the tree smaller**, which no node-count
+            // ceiling can see. These restate them against this node's own values.
+            debug_assert!(taken == 0 || !in_check, "an evasion was reduced");
+            debug_assert!(
+                taken == 0 || i - base >= reduction::MIN_PLAYED,
+                "a move at the front of its node's list was reduced"
+            );
             let mut score = self.child(board, probe, full - taken, ply + 1, budget);
             // ⚠️ **A reduced score may raise alpha only after a full-depth
             // search agrees with it.** The saving is in the moves that stay
@@ -1073,6 +1159,7 @@ impl<C: Clock> Searcher for NegamaxSearcher<C> {
         self.path.clear();
         self.path.extend_from_slice(job.game.history());
         self.path.reserve(MAX_PLY);
+        self.pass_floor = 0;
 
         self.root_moves.clear();
 
@@ -1206,7 +1293,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use shogi_core::ToUsi;
+    use shogi_core::{Hand, ToUsi};
 
     use super::*;
     use crate::game::Game;
@@ -1644,8 +1731,8 @@ mod tests {
     /// history rather than only over the search's path — the fourth is three
     /// quarters behind the root here.
     ///
-    /// Sabotage: delete the `repetition::verdict` arm from `child` and the
-    /// score falls back to the material balance asserted below.
+    /// Sabotage: delete the `self.verdict()` arm from `child` and depth 4
+    /// reports `cp -1350`.
     #[test]
     fn the_fourth_occurrence_of_a_position_is_a_draw() {
         let fixture = game(SHUFFLE_TO_A_DRAW);
@@ -1732,7 +1819,7 @@ mod tests {
     /// At depth 2 the repeating move is played in quiescence, which keeps no
     /// repetition path; only at depth 3 is it an interior node's move.
     ///
-    /// Sabotage: drop the `repetition::verdict` test from the skip, and depth 3
+    /// Sabotage: drop the `self.verdict()` test from the skip, and depth 3
     /// reports `cp -1350`.
     #[test]
     fn a_quiet_move_into_a_drawn_repetition_is_not_skipped() {
@@ -1868,8 +1955,8 @@ mod tests {
     /// what makes it able to fail: every declarable position in the workspace
     /// otherwise has moves, so nothing distinguishes the two early returns'
     /// order. Sabotage: deleting the declaration block, and moving it below the
-    /// `root_moves.is_empty()` arm, each turned this red — the second by
-    /// answering `resign`, which is a won game given away.
+    /// `root_moves.is_empty()` arm, each turned this red by answering
+    /// `resign`, which is a won game given away.
     #[test]
     fn a_declarable_position_wins_before_a_move_is_sought() {
         const STUCK: &str = "sfen GGRBKBRGG/PPPPPPPPP/9/9/9/9/9/9/4k4 b - 1";
@@ -2611,9 +2698,11 @@ mod tests {
     /// The table survives a `go`, so searching the same position again is
     /// cheaper.
     ///
-    /// Sabotage: never store, or never probe — either makes the two counts
-    /// equal. ⚠️ **Deleting the `buf.swap` does not fire this**, which is why
-    /// the ordering has a test of its own below, on another fixture.
+    /// Sabotage: never store, at both sites — the node's own and a pass's cut —
+    /// or never probe, and the two counts come out equal; deleting the node's
+    /// own store alone leaves this green. ⚠️ **Deleting the `buf.swap` does not
+    /// fire this**, which is why the ordering has a test of its own below, on
+    /// another fixture.
     #[test]
     fn a_repeated_search_reuses_what_the_last_one_proved() {
         let (first, second) = twice(1, "startpos", depth(6), |_| {});
@@ -2634,13 +2723,14 @@ mod tests {
     /// smaller. This is a position measured where it still costs, on all three
     /// of the mutations below.
     ///
-    /// Sabotage, from a baseline of 83 725 nodes: deleting the whole `hit.mv`
-    /// block gives 201 711, and dropping only the `buf.swap` while leaving
-    /// `order_from` at `base + 1` gives 304 334. Both go red on the ceiling
+    /// Sabotage, from a baseline of 38 248 nodes: deleting the whole `hit.mv`
+    /// block gives 127 053, and dropping only the `buf.swap` while leaving
+    /// `order_from` at `base + 1` gives 223 589. Both go red on the ceiling
     /// below. Demoting the stored move rather than removing it — ordering
-    /// captures from `base` — gives 201 531 and goes red too. ⚠️ **So does
-    /// removing the reduction (224 771) or futility (207 613)**: on this
-    /// fixture no ceiling separates them from the three above.
+    /// captures from `base` — gives 126 818 and goes red too. Removing the
+    /// pass (83 725), the reduction (71 844) or futility (60 725) stays under
+    /// it. ⚠️ **Dropping the capture sort gives 375 413** and goes red here,
+    /// under the transposition move's name.
     ///
     /// ⚠️ **A ceiling only catches a mutation that makes the tree bigger**, and
     /// this fixture's baseline moves with every search feature that lands, so
@@ -2655,7 +2745,7 @@ mod tests {
         let (_, lines) = run("startpos moves 7g7f 3c3d", depth(7));
         let last = lines.last().expect("an iteration finished");
         assert!(
-            field(last, "nodes") < 150_000,
+            field(last, "nodes") < 103_000,
             "the transposition move is not being tried first: {last}"
         );
     }
@@ -2676,16 +2766,17 @@ mod tests {
     ///
     /// Sabotage, either way of removing the feature — delete the
     /// `order_killers` call and leave the table filling up unread, or drop
-    /// `remember_cutoff`'s killer half: both take this fixture from 197 664
-    /// nodes to 305 197, and both go red on the ceiling below. ⚠️ **Ordering
-    /// by history after the killers rather than before gives 307 289** and
-    /// goes red here too. Removing history instead stays green at 204 045,
+    /// `remember_cutoff`'s killer half: both take this fixture from 190 053
+    /// nodes to 298 767, and both go red on the ceiling below. ⚠️ **Ordering
+    /// by history after the killers rather than before gives 301 300** and
+    /// goes red here too. Removing history instead stays green at 196 219,
     /// from either site — the `order_history` call, or `remember_cutoff`'s
     /// `history.record`. ⚠️ **The two give the identical count**, so this
     /// tripwire is blind to history being recorded as well as to its being
     /// read, and a patch that stops doing either shows up in `bench`'s frozen
-    /// counts rather than here. ⚠️ **Removing futility (446 250) or taking it
-    /// back to depth 1 (274 622) goes red here as well.**
+    /// counts rather than here. Removing the pass stays green too, at 197 664.
+    /// ⚠️ **Removing futility (426 734) or taking it back to depth 1 (267 013)
+    /// goes red here as well.**
     #[test]
     fn a_killer_is_searched_before_the_quiet_moves_around_it() {
         let (_, lines) = run(DROP_HEAVY_FIXTURE, depth(4));
@@ -2706,23 +2797,24 @@ mod tests {
     /// the reduction costs far more than breaking any ordering the tripwires
     /// above are for, so this ceiling does not fire on an ordering fault.
     ///
-    /// Sabotage: make `reduction` return 0 and this goes from 33 501 nodes to
-    /// 73 805, which is red on the ceiling below. Every ordering mutation the
-    /// tripwires above name stays under it: 33 308 without the killers'
-    /// ordering, 34 867 without history's, 34 650 without the transposition
-    /// move's swap. So does removing futility, at 60 712.
+    /// Sabotage: make `reduction` return 0 and this goes from 10 283 nodes to
+    /// 17 443, which is red on the ceiling below. Every ordering mutation the
+    /// tripwires above name stays under it: 8 990 without the killers'
+    /// ordering, 10 412 without history's, 13 335 without the transposition
+    /// move's swap. So do removing futility, at 13 322, and the pass, at
+    /// 10 783.
     ///
     /// ⚠️ **A ceiling can only catch a reduction that stopped happening.**
-    /// Deleting the verification search, dropping the promotion exemption and
-    /// dropping the check exemption each leave this count at 33 501, and none
-    /// of them is red here. The frozen `bench` counts catch all three; the test
-    /// below catches the first.
+    /// Deleting the verification search, dropping the promotion exemption at
+    /// the reduction's call, and passing `false` there for `gives_check` each
+    /// leave this count at 10 283, and none of them is red here. The
+    /// frozen `bench` counts catch all three, and the test below the first.
     #[test]
     fn late_quiet_moves_are_searched_a_ply_shallower() {
-        let (_, lines) = run("startpos", depth(7));
+        let (_, lines) = run(RESEARCH_FIXTURE, depth(5));
         let last = lines.last().expect("an iteration finished");
         assert!(
-            field(last, "nodes") < 67_000,
+            field(last, "nodes") < 15_300,
             "late quiet moves are not being reduced: {last}"
         );
     }
@@ -2741,12 +2833,12 @@ mod tests {
     /// them.
     ///
     /// ⚠️ **The reduction is not what finds the win here** — an engine with no
-    /// reduction at all reports the same score, from 171 166 nodes against
-    /// 38 984. What the reduction does is find it four times cheaper, and
+    /// reduction at all reports the same score, from 48 293 nodes against
+    /// 24 983. What the reduction does is find it in about half the nodes, and
     /// what the verification search does is keep it found.
     ///
     /// Sabotage: drop the verification search and this reports `cp 15` from
-    /// 35 738 nodes.
+    /// 21 653 nodes.
     #[test]
     fn a_reduced_move_is_believed_only_after_a_full_depth_search() {
         let (_, lines) = run(RESEARCH_FIXTURE, depth(6));
@@ -2777,13 +2869,12 @@ mod tests {
     /// Sabotage: give the third search `full - taken` and this reports
     /// `cp 50` against `cp 130`. ⚠️ **Nothing else in this crate went red on
     /// that before this test existed**, and the frozen `bench` counts move by
-    /// 3.3%, which is inside what an ordinary rebaseline absorbs.
+    /// 3.5%, which is inside what an ordinary rebaseline absorbs.
     ///
     /// ⚠️ **Every move of the line is load-bearing, including the last two.**
     /// Cut `6a7b 3i3h` off the end and the fixture reports `cp 30` under both
-    /// builds — it stops discriminating entirely. The gap is measured at 1, 256
-    /// and the engine's default table size alike, so nothing about it is a
-    /// property of the table.
+    /// builds — it stops discriminating entirely. The gap is measured at 1, 16
+    /// and 256 MiB alike, so nothing about it is a property of the table.
     const WIDENING_FIXTURE: &str = "startpos moves 7g7f 8c8d 2g2f 3c3d 2f2e 4a3b 5i6h \
          8d8e 2e2d 2c2d 2h2d 8e8f 8g8f 8b8f 6i7h 2b8h+ 7i8h B*3c P*8g 3c2d 8g8f 6a7b \
          3i3h";
@@ -2798,33 +2889,167 @@ mod tests {
         );
     }
 
-    /// Where losing futility costs more than any ordering or reduction
-    /// mutation the tripwires above name: found by playing those mutations
-    /// over the first 60 lines of `openings-v3` at depths 5 and 6, and keeping
-    /// the line where removing futility stood furthest above all of them.
-    const FUTILITY_FIXTURE: &str = "startpos moves 2g2f 4a3b 2f2e 8c8d 7g7f 8d8e 8h7g \
-         9c9d 9g9f 1c1d 1g1f 3c3d";
+    /// A node in check reduces none of its evasions.
+    ///
+    /// ⚠️ **What goes red is the first `debug_assert!` beside the reduction's
+    /// call in [`Self::negamax`], not an assertion here**, so a release build of
+    /// this test catches nothing.
+    ///
+    /// **The fixture is what makes it able to fail.** Black's one legal move is
+    /// a pawn check — its king is boxed in, its lance blocked behind the pawn —
+    /// and the lance makes the pawn's capture illegal, so White answers with
+    /// quiet king moves, more of them than a node searches whole. The root's
+    /// one move hands that node the open window, so no evasion is cut off
+    /// before its turn comes. All three properties are asserted.
+    ///
+    /// Sabotage: pass `false` for `in_check` at the reduction's call and this
+    /// goes red, with seven other tests in this crate and `rinsai`'s two
+    /// `bench` tests.
+    #[test]
+    fn an_evasion_is_never_reduced() {
+        /// Whether `mv` neither captures, promotes nor gives check on `board`.
+        fn is_quiet_and_unchecking(board: &mut Position, mv: Move) -> bool {
+            let takes = matches!(mv, Move::Normal { to, .. } if board.piece_at(to).is_some());
+            let undo = board.do_move(mv);
+            let checks = board.in_check();
+            board.undo_move(mv, undo);
+            !takes && !mv.is_promoting() && !checks
+        }
+
+        let args = "sfen 9/9/4k4/9/4P4/4L4/1g7/2s6/K8 b - 1";
+        let mut board = game(args).search_board();
+        let root = board.legal_moves();
+        assert_eq!(root.len(), 1, "the root has a choice");
+        let undo = board.do_move(root[0]);
+        assert!(board.in_check(), "the root's move is not a check");
+        let quiet = board
+            .legal_moves()
+            .into_iter()
+            .filter(|&mv| is_quiet_and_unchecking(&mut board, mv))
+            .count();
+        assert!(
+            quiet > reduction::MIN_PLAYED,
+            "only {quiet} evasions are quiet"
+        );
+        board.undo_move(root[0], undo);
+
+        let d = u32::try_from(reduction::MIN_DEPTH + 1).expect("a small depth");
+        let (_, lines) = run(args, depth(d));
+        assert!(!lines.is_empty(), "the search reported nothing");
+    }
+
+    /// A node counts the moves ahead of a move from the front of its own list,
+    /// not from the front of the move buffer.
+    ///
+    /// ⚠️ **What goes red is the second `debug_assert!` beside the reduction's
+    /// call in [`Self::negamax`]**, so a release build of this test catches
+    /// nothing.
+    ///
+    /// **The depth is what makes it able to fail.** Two plies down, a node's
+    /// list starts behind every reply its parent generated, at least
+    /// [`reduction::MIN_PLAYED`] of them, and that is where the two counts
+    /// disagree; with two kings alone on the board and nothing in hand, its
+    /// first move is quiet. Both properties are asserted.
+    ///
+    /// Sabotage: pass `i` for `i - base` at the reduction's call and this goes
+    /// red, with twenty-four other tests in this crate and `rinsai`'s
+    /// `a_scripted_game_over_real_pipes`; `rinsai`'s two `bench` tests stay
+    /// green.
+    #[test]
+    fn a_node_counts_its_moves_from_its_own_list() {
+        let args = "sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1";
+        let mut board = game(args).search_board();
+        assert_eq!(board.occupied().count(), 2, "more than the two kings");
+        for color in [Color::Black, Color::White] {
+            assert_eq!(board.hand(color), Hand::default(), "a piece in hand");
+        }
+        for mv in board.legal_moves() {
+            let undo = board.do_move(mv);
+            let replies = board.legal_moves().len();
+            assert!(
+                replies >= reduction::MIN_PLAYED,
+                "{replies} replies to {}",
+                mv.to_usi_owned()
+            );
+            board.undo_move(mv, undo);
+        }
+
+        let d = u32::try_from(reduction::MIN_DEPTH + 2).expect("a small depth");
+        let (_, lines) = run(args, depth(d));
+        assert!(!lines.is_empty(), "the search reported nothing");
+    }
+
+    /// A node far enough ahead passes instead of searching its moves, as a
+    /// node-count tripwire.
+    ///
+    /// **The fixture and the depth are load-bearing**: they are where removing
+    /// the pass costs more than any other mutation the tripwires here name, so
+    /// this ceiling does not fire on any of them.
+    ///
+    /// Sabotage: raise `null::MIN_DEPTH` past every depth a search reaches and
+    /// this goes from 9 526 nodes to 33 501, which is red on the ceiling
+    /// below. The highest of the others is removing futility, at 15 632.
+    #[test]
+    fn a_node_far_enough_ahead_passes() {
+        let (_, lines) = run("startpos", depth(7));
+        let last = lines.last().expect("an iteration finished");
+        assert!(field(last, "nodes") < 23_000, "no node is passing: {last}");
+    }
+
+    /// A repetition counts no position from before the latest pass.
+    ///
+    /// A pass is not a move, so positions on either side of one are never two
+    /// occurrences in a game: shuffling back to a position reached before the
+    /// pass is not the fourth time it has stood on the board.
+    #[test]
+    fn a_repetition_never_counts_a_position_from_before_a_pass() {
+        let entry = |key| HistoryEntry {
+            key,
+            hands: [Hand::default(); 2],
+            in_check: false,
+        };
+        let mut searcher = searcher();
+        searcher.path = [1, 2, 1, 2, 1, 2, 1].map(entry).to_vec();
+        assert_eq!(
+            searcher.verdict(),
+            Some(repetition::Repetition::Draw),
+            "the shuffle is a repetition with no pass in it"
+        );
+        searcher.pass_floor = 1;
+        assert_eq!(
+            searcher.verdict(),
+            None,
+            "a position before the pass counted"
+        );
+    }
+
+    /// Where losing futility costs more than any ordering, reduction or pass
+    /// mutation the tripwires name: found by playing those mutations over the
+    /// first 60 lines of `openings-v3` at depths 5 to 7, and keeping the line
+    /// where removing futility stood furthest above all of them.
+    const FUTILITY_FIXTURE: &str = "startpos moves 7g7f 8c8d 2g2f 4a3b 2f2e 8d8e 8h7g \
+         3c3d 6g6f 2b3c 3i4h 6c6d 7i7h 3a4b 4i5h 7a6b 3g3f 6b6c 5g5f 4c4d";
 
     /// Quiet moves that cannot reach alpha are skipped, as a node-count
     /// tripwire.
     ///
-    /// Sabotage: make `futility::bound` return `None` and this goes from 33 724
-    /// nodes to 72 389, which is red on the ceiling below. Every ordering and
-    /// reduction mutation the tripwires above name stays under it, the highest
-    /// at 37 968, without history. ⚠️ **An ordering fault none of them names
-    /// can cost more**: dropping the capture sort in `order_captures` gives
-    /// 78 761 and goes red here, under futility's name.
+    /// Sabotage: make `futility::bound` return `None` and this goes from 3 972
+    /// nodes to 6 935, which is red on the ceiling below. Every ordering,
+    /// reduction and pass mutation the tripwires name stays under it, the
+    /// highest at 5 442, without the reduction; so does dropping the capture
+    /// sort in `order_captures`, at 3 974.
     ///
     /// ⚠️ **It cannot see the depth-2 half.** Taking futility back to depth 1
-    /// gives 39 947, too close to what losing history costs here for a ceiling
-    /// to sit between them; the frozen `bench` counts catch it, and so does
+    /// gives 4 068, below the highest of those, which the ceiling has to stay
+    /// above, so no ceiling on this fixture catches it; the frozen `bench`
+    /// counts do, and so does
     /// [`a_killer_is_searched_before_the_quiet_moves_around_it`].
     #[test]
     fn quiet_moves_that_cannot_reach_alpha_are_skipped() {
         let (_, lines) = run(FUTILITY_FIXTURE, depth(5));
         let last = lines.last().expect("an iteration finished");
         assert!(
-            field(last, "nodes") < 55_000,
+            field(last, "nodes") < 6_150,
             "futile quiet moves are being searched: {last}"
         );
     }
@@ -2862,17 +3087,19 @@ mod tests {
 
     /// A capture is not quiet, so futility never skips it.
     ///
-    /// ⚠️ **A score, not a property, is all this asserts**, and its fixture is
-    /// the futility tripwire's: on positions small enough to explain, every
-    /// capture is searched while alpha is still at minus infinity, ahead of
-    /// anything a skip could compare it with.
+    /// ⚠️ **A score, not a property, is all this asserts**: on positions small
+    /// enough to explain, every capture is searched while alpha is still at
+    /// minus infinity, ahead of anything a skip could compare it with. The
+    /// line is one where the two sabotages below move the score.
     ///
     /// Sabotage: drop `index >= quiets_from` from `MoveBuf::is_quiet`, or test
     /// `!mv.is_promoting()` instead of `quiet` where the bound is taken, and
     /// either reports `cp 100`.
     #[test]
     fn a_capture_is_not_skipped() {
-        let (_, lines) = run(FUTILITY_FIXTURE, depth(5));
+        const ARGS: &str = "startpos moves 2g2f 4a3b 2f2e 8c8d 7g7f 8d8e 8h7g 9c9d 9g9f \
+             1c1d 1g1f 3c3d";
+        let (_, lines) = run(ARGS, depth(5));
         let last = lines.last().expect("an iteration finished");
         assert!(
             field(last, "cp") <= 0,
