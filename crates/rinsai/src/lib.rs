@@ -6,5 +6,6 @@
 //! to guess when the engine has finished writing — far less precise.
 
 pub mod bench;
+mod line;
 pub mod output;
 pub mod usi;

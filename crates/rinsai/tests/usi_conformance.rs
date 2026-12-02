@@ -530,6 +530,25 @@ fn crlf_line_endings_work() {
     assert_eq!(bestmoves(&lines).len(), 1);
 }
 
+/// A command padded past the line bound is discarded rather than run, tail
+/// included, and the line after it is read as usual. The `isready` sits at the
+/// *end* of the long line, so the tail is the part that would run. The padding
+/// is a mebibyte, so it needs raising only if the bound ever is.
+///
+/// Sabotage, each in `usi::run` and each failing this with two `readyok`:
+/// passing `usize::MAX / 2` as the bound, and never skipping the tail of a
+/// refused line.
+#[test]
+fn a_line_past_the_length_bound_is_discarded_not_run() {
+    let script = format!("{}isready\nisready\nquit\n", " ".repeat(1 << 20));
+    let lines = dialogue(&script);
+    assert_eq!(
+        lines.iter().filter(|l| *l == "readyok").count(),
+        1,
+        "{lines:?}"
+    );
+}
+
 // ------------------------------------------------------------ search progress
 
 /// What goes on the wire has to be a well-formed `info` line, in the order USI
