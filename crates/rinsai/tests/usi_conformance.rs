@@ -442,7 +442,8 @@ fn setoption_discloses_the_accepted_but_unused_and_ignores_the_unknown() {
 /// the operator sent. Delivery only: what happens to the memory is
 /// `rinsai-search`'s, since a dialogue could observe a resize only by timing.
 ///
-/// Sabotage: drop the `Slot::HashMb` arm from `Engine::set_option`.
+/// Sabotage: empty the `Slot::HashMb` arm of `Engine::set_option` to `{}`;
+/// the searcher then records no sizes at all.
 #[test]
 fn setoption_usi_hash_reaches_the_searcher() {
     let (lines, recorded) = dialogue_capturing(
