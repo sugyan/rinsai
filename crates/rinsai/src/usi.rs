@@ -71,7 +71,7 @@ where
     // and a `stop` is ignored — both correct for a finished search.
     let outstanding = Arc::new(AtomicUsize::new(0));
     let finished = Arc::clone(&outstanding);
-    let driver = SearchDriver::spawn(searcher, sink, move |best| {
+    let driver = SearchDriver::spawn(searcher, sink, move |_, best| {
         finished.fetch_sub(1, Ordering::AcqRel);
         emitter.bestmove(best);
     });
