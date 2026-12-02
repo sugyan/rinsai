@@ -82,6 +82,15 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     },
 ];
 
+/// The bounds of the declared spin option `name`, for a front end that takes
+/// the same setting another way.
+pub(crate) fn spin_bounds(name: &str) -> Option<(i64, i64)> {
+    OPTIONS.iter().find_map(|spec| match spec.kind {
+        OptionKind::Spin { min, max, .. } if spec.name == name => Some((min, max)),
+        _ => None,
+    })
+}
+
 impl fmt::Display for OptionSpec {
     /// The `option name …` line of the `usi` response.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

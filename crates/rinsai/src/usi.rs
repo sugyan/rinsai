@@ -41,6 +41,7 @@ use rinsai_search::{BestMove, Game, SearchDriver, SearchJob, SearchSignals, Sear
 use crate::line::{self, LineRead};
 use crate::output::Output;
 use command::{GuiCommand, parse_line};
+pub(crate) use options::spin_bounds;
 use options::{OPTIONS, Options, Slot};
 
 /// Runs the protocol until `quit` or end of input.
