@@ -1,8 +1,9 @@
 //! HalfKP: for each side's view of the board, one input per non-king piece,
 //! crossed with the square that side's own king stands on.
 //!
-//! The numbering is this crate's own, and a network is valid only for the
-//! numbering it was trained against.
+//! The numbering is this crate's own. ⚠️ A network file names it only by the
+//! feature set number `HALFKP`, so changing the numbering but not that number
+//! loads every earlier network with its inputs reassigned.
 
 use shogi_core::{Color, Hand, Piece, PieceKind, Square};
 
@@ -31,7 +32,7 @@ pub const MAX_ACTIVE: usize = set_total();
 /// pieces move as a gold does, and share its inputs.
 const BOARD_KINDS: usize = 9;
 
-/// One owner's hand inputs: an ordinal for every piece a set holds.
+/// One owner's hand inputs: an ordinal for every non-king piece a set holds.
 const HAND_SLOTS: usize = set_total();
 
 /// Where each hand kind's ordinals start among one owner's hand inputs.
@@ -216,6 +217,59 @@ mod tests {
             assert_eq!(
                 wrong, 0,
                 "{perspective:?}: {wrong} inputs not hit exactly once"
+            );
+        }
+    }
+
+    /// One placement of each board kind and one ordinal of each hand kind, for
+    /// both owners in both views, keep their inputs: a renumbering fails here
+    /// even when it stays one-to-one and alike in both views.
+    ///
+    /// Sabotage: turn Black's view instead of White's, or White's by
+    /// reflecting its ranks; number the opponent's pieces first, on the board,
+    /// in hand, or both; place a king's block, or a board square, in the other
+    /// view; order a board placement by kind before side; count a hand's
+    /// ordinals down; or swap pawns with lances, silvers with bishops, or the
+    /// silvers' ordinals with the golds' in hand — and this fails.
+    #[test]
+    fn the_numbering_keeps_every_input_where_it_was() {
+        use Color::{Black, White};
+        use PieceKind::{Bishop, Gold, Knight, Lance, Pawn, ProBishop, ProRook, Rook, Silver};
+        let king = |perspective| match perspective {
+            Black => Square::SQ_5I,
+            White => Square::SQ_4B,
+        };
+        for (perspective, owner, kind, square, expected) in [
+            (Black, Black, Pawn, Square::SQ_2G, 67_511),
+            (Black, Black, Lance, Square::SQ_9C, 67_651),
+            (Black, White, Knight, Square::SQ_7C, 68_443),
+            (Black, White, Silver, Square::SQ_4F, 68_500),
+            (White, White, Gold, Square::SQ_6D, 80_124),
+            (White, White, Bishop, Square::SQ_3D, 80_232),
+            (White, Black, ProBishop, Square::SQ_8B, 80_999),
+            (White, Black, Rook, Square::SQ_2H, 81_128),
+            (White, White, ProRook, Square::SQ_9C, 80_422),
+        ] {
+            let piece = Piece::new(kind, owner);
+            assert_eq!(
+                board_index(perspective, king(perspective), piece, square),
+                Some(expected),
+                "{perspective:?}: {piece:?} on {square:?}"
+            );
+        }
+        for (perspective, owner, kind, ordinal, expected) in [
+            (Black, Black, Pawn, 1, 68_954),
+            (Black, Black, Lance, 1, 68_972),
+            (Black, White, Knight, 1, 69_014),
+            (Black, White, Silver, 2, 69_019),
+            (White, White, Gold, 1, 81_256),
+            (White, Black, Bishop, 1, 81_298),
+            (White, White, Rook, 2, 81_263),
+        ] {
+            assert_eq!(
+                hand_index(perspective, king(perspective), owner, kind, ordinal),
+                Some(expected),
+                "{perspective:?}: {owner:?}'s {kind:?} {ordinal}"
             );
         }
     }

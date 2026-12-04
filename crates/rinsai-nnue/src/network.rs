@@ -1,13 +1,13 @@
 //! The network file, and the forward pass from an [`Accumulator`] to
 //! centipawns.
 //!
-//! The file is this crate's own format, version 1, little-endian throughout:
+//! The file is this crate's own format, little-endian throughout:
 //!
 //! | field | type |
 //! |---|---|
-//! | magic, `RINSAINN` | 8 bytes |
-//! | version, 1 | `u32` |
-//! | feature set, 1: HalfKP as [`board_index`] and [`hand_index`] number it | `u32` |
+//! | magic, [`MAGIC`] | 8 bytes |
+//! | version, [`VERSION`] | `u32` |
+//! | feature set, [`HALFKP`]: HalfKP as [`board_index`] and [`hand_index`] number it | `u32` |
 //! | inputs per side, [`INPUT_DIM`] | `u32` |
 //! | `l1`, `l2`, `l3` | `u32` each |
 //! | centipawns per output unit, as a numerator and a denominator, both positive | `i32` each |
@@ -16,9 +16,12 @@
 //! | second hidden layer: bias `[l3]`, then `[l3][l2]` | `i32`, then `i8` |
 //! | output: bias, then `[l3]` | `i32`, then `i8` |
 //!
-//! An activation is clipped to `0..=127`, which stands for 0.0 to 1.0. An `i8`
-//! weight is stored at 64 times its value, so each `i8` layer's sum is shifted
-//! right by 6 before it is clipped. The first hidden layer reads the side to
+//! An activation is clipped to `0..=ACTIVATION_MAX`, which stands for 0.0 to
+//! 1.0, and the feature transformer is stored at that scale. An `i8` weight is
+//! stored at `1 << WEIGHT_SHIFT` times its value, and an `i32` bias at the
+//! scale of the sum it joins. Each hidden layer's sum is shifted right by
+//! `WEIGHT_SHIFT` before it is clipped. The output's sum is neither, and an
+//! output unit is one unit of it. The first hidden layer reads the side to
 //! move's half of the accumulator first.
 //!
 //! [`board_index`]: crate::board_index
@@ -37,9 +40,7 @@ pub(crate) const VERSION: u32 = 1;
 pub(crate) const HALFKP: u32 = 1;
 const HEADER_BYTES: usize = MAGIC.len() + 6 * 4 + 2 * 4;
 
-/// The clipped ReLU's ceiling: an activation of 1.0.
 const ACTIVATION_MAX: u8 = 127;
-/// Takes an `i8` layer's sum back out of its weights' scale of 64.
 const WEIGHT_SHIFT: u32 = 6;
 
 /// The widest accumulator half a file may declare. It keeps a file's length in
@@ -87,8 +88,7 @@ impl Network {
         &self.ft_bias
     }
 
-    /// `feature`'s column of the feature transformer. Panics past
-    /// [`INPUT_DIM`].
+    /// `feature`'s column of the feature transformer.
     pub(crate) fn ft_column(&self, feature: usize) -> &[i16] {
         &self.ft_weights[feature * self.l1..][..self.l1]
     }
@@ -159,8 +159,6 @@ impl Network {
     }
 }
 
-/// The largest magnitude a layer's sum reaches with every input in
-/// `0..=ACTIVATION_MAX`.
 fn reach(bias: i32, row: &[i8]) -> i64 {
     let weights: i64 = row.iter().map(|&weight| i64::from(weight).abs()).sum();
     i64::from(bias).abs() + weights * i64::from(ACTIVATION_MAX)
@@ -172,8 +170,8 @@ fn clip(out: &mut [u8], values: &[i16]) {
     }
 }
 
-/// An `i8` layer: each output is its bias plus its row against `input`,
-/// scaled back and clipped.
+/// A hidden layer: each output is its bias plus its row against `input`,
+/// shifted back and clipped.
 fn layer(out: &mut [u8], bias: &[i32], weights: &[i8], input: &[u8]) {
     let rows = weights.chunks_exact(input.len());
     for ((out, &bias), row) in out.iter_mut().zip(bias).zip(rows) {
@@ -192,7 +190,7 @@ fn dot(row: &[i8], input: &[u8]) -> i32 {
 /// `raw` output units in centipawns.
 ///
 /// ⚠️ Rounds toward zero, so `-raw` converts to the negation of what `raw`
-/// does; rounding down would not.
+/// does.
 fn to_centipawns(raw: i32, (numerator, denominator): (i32, i32)) -> i32 {
     let centipawns = i64::from(raw) * i64::from(numerator) / i64::from(denominator);
     i32::try_from(centipawns).expect("the loader bounds every evaluation to i32")
@@ -322,7 +320,7 @@ pub enum LoadError {
     Truncated,
     /// The file does not start with this format's magic.
     Magic,
-    /// A format version other than 1.
+    /// A format version this build does not read.
     Version(u32),
     /// A feature set other than HalfKP.
     FeatureSet(u32),
@@ -334,7 +332,7 @@ pub enum LoadError {
         size: u32,
         max: usize,
     },
-    /// A scale that is not a positive fraction.
+    /// A scale whose numerator or denominator is not positive.
     Scale { numerator: i32, denominator: i32 },
     /// A length that does not match the header's shape.
     Length { expected: usize, found: usize },
@@ -369,10 +367,7 @@ impl fmt::Display for LoadError {
             Self::Scale {
                 numerator,
                 denominator,
-            } => write!(
-                f,
-                "scale {numerator}/{denominator} is not a positive fraction"
-            ),
+            } => write!(f, "scale {numerator}/{denominator}: both must be positive"),
             Self::Length { expected, found } => {
                 write!(f, "{found} bytes; the header's shape needs {expected}")
             }
@@ -407,12 +402,18 @@ mod tests {
     /// whose three widths differ and whose values are random.
     ///
     /// Sabotage: read the first hidden layer's weights before its bias, read
-    /// `i16` big-endian, or take the feature transformer's columns from the far
-    /// end, and this fails.
+    /// `i16` big-endian, take the feature transformer's columns from the far
+    /// end, read either hidden layer's biases back to front, read the scale's
+    /// terms the wrong way round, or read the output bias as 0, and this fails.
     #[test]
     fn every_block_is_read_where_it_was_written() {
         let mut rng = Rng::new(0x5EED_0001);
-        let raw = Raw::random(&mut rng, 2, 3, 4);
+        let mut raw = Raw::random(&mut rng, 2, 3, 4);
+        for bias in raw.h1_bias.iter_mut().chain(raw.h2_bias.iter_mut()) {
+            *bias = rng.between(-4096, 4096);
+        }
+        raw.out_bias = rng.between(-4096, 4096);
+        raw.scale = (rng.between(1, 1000), rng.between(1001, 2000));
         let network = raw.load();
         assert_eq!((network.l1, network.l2, network.l3), (2, 3, 4));
         assert_eq!(network.scale, raw.scale);
@@ -428,14 +429,20 @@ mod tests {
         assert_eq!(network.ft_column(last), &raw.ft_weights[2 * last..]);
     }
 
-    /// Each limit refuses a file one step past it, and names what was wrong.
+    /// A file is refused, with what was wrong, for a wrong magic; a version,
+    /// feature set or input count one off what this build reads, either way; a
+    /// layer size outside its range; a scale term that is not positive; or a
+    /// length one byte off. The hidden layers at their widest load, and the
+    /// header's constants are pinned: changing one refuses every file written
+    /// before.
     ///
-    /// Sabotage: accept a layer size of 0 or a scale of 0; drop the length
-    /// check, the output layer's bound or the scaled one; leave the bias out of
-    /// a layer's bound, or sum its weights with their signs; or refuse a hidden
-    /// layer's sum of exactly `i32::MAX` — and this fails.
+    /// Sabotage: change the magic, the version or the feature set's number;
+    /// refuse a version, a feature set or an input count only when it is too
+    /// large; accept a layer size of 0, refuse one at its limit, or accept a
+    /// scale of 0; or drop the length check — and this fails.
     #[test]
-    fn a_file_one_step_past_any_limit_is_refused() {
+    fn a_file_past_a_limit_of_its_header_or_length_is_refused() {
+        assert_eq!((MAGIC, VERSION, HALFKP), (*b"RINSAINN", 1, 1));
         let load = |edit: &dyn Fn(&mut Raw)| {
             let mut raw = Raw::zero(2, 3, 4);
             edit(&mut raw);
@@ -443,16 +450,25 @@ mod tests {
         };
         assert!(load(&|_| {}).is_ok());
         assert_eq!(load(&|raw| raw.magic[7] = b'M'), Err(LoadError::Magic));
-        assert_eq!(load(&|raw| raw.version = 2), Err(LoadError::Version(2)));
-        assert_eq!(
-            load(&|raw| raw.feature_set = 2),
-            Err(LoadError::FeatureSet(2))
-        );
-        let inputs = u32::try_from(INPUT_DIM + 1).expect("fits");
-        assert_eq!(
-            load(&|raw| raw.input_dim = inputs),
-            Err(LoadError::InputDim(inputs))
-        );
+        for version in [VERSION - 1, VERSION + 1] {
+            assert_eq!(
+                load(&|raw| raw.version = version),
+                Err(LoadError::Version(version))
+            );
+        }
+        for set in [HALFKP - 1, HALFKP + 1] {
+            assert_eq!(
+                load(&|raw| raw.feature_set = set),
+                Err(LoadError::FeatureSet(set))
+            );
+        }
+        for inputs in [INPUT_DIM - 1, INPUT_DIM + 1] {
+            let inputs = u32::try_from(inputs).expect("fits");
+            assert_eq!(
+                load(&|raw| raw.input_dim = inputs),
+                Err(LoadError::InputDim(inputs))
+            );
+        }
         for (edit, layer, size, max) in [
             (
                 (|raw: &mut Raw| raw.l1 = 0) as fn(&mut Raw),
@@ -483,7 +499,8 @@ mod tests {
         ] {
             assert_eq!(load(&edit), Err(LoadError::LayerSize { layer, size, max }));
         }
-        for (numerator, denominator) in [(0, 1), (1, 0), (-1, 1), (1, -1)] {
+        assert!(load_network(&Raw::zero(1, MAX_HIDDEN, MAX_HIDDEN).encode()).is_ok());
+        for (numerator, denominator) in [(0, 1), (1, 0), (-1, 1), (1, -1), (-1, -1)] {
             assert_eq!(
                 load(&|raw| raw.scale = (numerator, denominator)),
                 Err(LoadError::Scale {
@@ -508,51 +525,80 @@ mod tests {
         );
         let longer = [&bytes[..], &[0]].concat();
         assert_eq!(load_network(&longer).err(), Some(length(bytes.len() + 1)));
+    }
+
+    /// A layer's bias and weights, in magnitude and at a full activation, may
+    /// sum to `i32::MAX` and no further, and so may the output once scaled to
+    /// centipawns: a network right at that bound evaluates to `i32::MAX`.
+    ///
+    /// Sabotage: leave the bias out of a layer's bound, sum its weights with
+    /// their signs, or take the magnitude of that sum; chunk a hidden layer's
+    /// rows by its outputs; refuse a hidden layer's or the output's sum of
+    /// exactly `i32::MAX`; leave the output's weights out of its bound, or drop
+    /// that bound; drop the scaled bound, or scale by the output bias alone, by
+    /// the numerator alone, or by the scale's whole part; refuse at the scaled
+    /// bound itself; or convert to centipawns in `i32` — and this fails.
+    #[test]
+    fn the_layer_bounds_admit_i32_max_and_no_more() {
+        let load = |edit: &dyn Fn(&mut Raw)| {
+            let mut raw = Raw::zero(2, 3, 4);
+            edit(&mut raw);
+            load_network(&raw.encode())
+        };
+        let refused = |layer, output| Some(LoadError::SumBound { layer, output });
 
         assert!(load(&|raw| raw.h1_bias[2] = i32::MAX).is_ok());
         assert_eq!(
-            load(&|raw| raw.h1_bias[2] = i32::MIN),
-            Err(LoadError::SumBound {
-                layer: "first hidden layer",
-                output: 2
-            })
+            load(&|raw| raw.h1_bias[2] = i32::MIN).err(),
+            refused("first hidden layer", 2)
         );
         let past = |raw: &mut Raw| {
+            raw.h2_weights[3] = 1;
             raw.h2_weights[5] = -1;
-            raw.h2_bias[1] = i32::MAX - i32::from(ACTIVATION_MAX) + 1;
+            raw.h2_bias[1] = i32::MAX - 2 * i32::from(ACTIVATION_MAX) + 1;
         };
+        assert_eq!(load(&past).err(), refused("second hidden layer", 1));
+
+        assert!(load(&|raw| raw.out_bias = i32::MAX).is_ok());
         assert_eq!(
-            load(&past),
-            Err(LoadError::SumBound {
-                layer: "second hidden layer",
-                output: 1
-            })
+            load(&|raw| raw.out_bias = i32::MIN).err(),
+            refused("output layer", 0)
         );
-        assert_eq!(
-            load(&|raw| raw.out_bias = i32::MIN),
-            Err(LoadError::SumBound {
-                layer: "output layer",
-                output: 0
-            })
-        );
-        let scaled = |numerator| {
+        let past = |raw: &mut Raw| {
+            raw.out_weights[0] = 1;
+            raw.out_bias = i32::MAX - i32::from(ACTIVATION_MAX) + 1;
+        };
+        assert_eq!(load(&past).err(), refused("output layer", 0));
+
+        let top: i64 = 1_431_655_765;
+        assert_eq!(top * 3 / 2, i64::from(i32::MAX));
+        let scaled = |out_bias| {
             move |raw: &mut Raw| {
-                raw.out_bias = 1 << 20;
-                raw.scale = (numerator, 1);
+                raw.h2_bias[0] = i32::from(ACTIVATION_MAX) << WEIGHT_SHIFT;
+                raw.out_weights[0] = i8::MAX;
+                raw.out_bias = out_bias;
+                raw.scale = (3, 2);
             }
         };
-        assert!(load(&scaled(2047)).is_ok());
-        assert_eq!(load(&scaled(2048)), Err(LoadError::ScaleBound));
+        let at = i32::try_from(top).expect("fits") - i32::from(ACTIVATION_MAX) * i32::from(i8::MAX);
+        let network = load(&scaled(at)).expect("at the bound");
+        let lone_kings = position("sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1");
+        assert_eq!(evaluate(&network, &lone_kings), i32::MAX);
+        assert_eq!(load(&scaled(at + 1)).err(), Some(LoadError::ScaleBound));
     }
 
-    /// The accumulator bound is exact: a network whose bias and weights, in
-    /// magnitude, sum a full set to `i16::MAX` loads, whatever their signs, and
-    /// one more on the bias is refused.
+    /// A feature transformer output whose bias and weights, in magnitude, sum
+    /// a full set to `i16::MAX` loads, whatever their signs, and one more on
+    /// the bias is refused; and a network whose one wide weight sits in the
+    /// last input's column, for the second output, is refused under that
+    /// output.
     ///
     /// Sabotage: check against one input fewer than a set holds, leave the bias
-    /// out, or take the widest weight with its sign, and this fails.
+    /// out, take the widest weight with its sign, read only the first input's
+    /// column, read the weight matrix transposed, or check only the first
+    /// output — and this fails.
     #[test]
-    fn the_accumulator_bound_is_exact() {
+    fn the_accumulator_bound_admits_i16_max_and_no_more() {
         let load = |bias, weight| {
             let mut raw = Raw::zero(1, 1, 1);
             raw.ft_bias.fill(bias);
@@ -567,6 +613,42 @@ mod tests {
                 assert_eq!(load(bias + bias.signum(), weight), refused);
             }
         }
+
+        let mut raw = Raw::zero(2, 1, 1);
+        raw.ft_weights[2 * (INPUT_DIM - 1) + 1] = 863;
+        assert_eq!(
+            load_network(&raw.encode()).err(),
+            Some(LoadError::AccumulatorBound { output: 1 })
+        );
+    }
+
+    /// The forward pass holds a network at the widest shape the loader takes.
+    /// The network is built here rather than read, with no feature transformer
+    /// columns, since no input is active.
+    ///
+    /// Sabotage: shorten the buffer of the accumulator's clipped halves, or of
+    /// either hidden layer's outputs, by one, and this fails.
+    #[test]
+    fn the_forward_pass_holds_the_widest_network() {
+        let network = Network {
+            l1: MAX_L1,
+            l2: MAX_HIDDEN,
+            l3: MAX_HIDDEN,
+            scale: (1, 1),
+            ft_bias: vec![0; MAX_L1].into(),
+            ft_weights: Box::new([]),
+            h1_bias: vec![0; MAX_HIDDEN].into(),
+            h1_weights: vec![0; MAX_HIDDEN * 2 * MAX_L1].into(),
+            h2_bias: vec![0; MAX_HIDDEN].into(),
+            h2_weights: vec![0; MAX_HIDDEN * MAX_HIDDEN].into(),
+            out_bias: 0,
+            out_weights: vec![0; MAX_HIDDEN].into(),
+        };
+        let mut accumulator = Accumulator::new(&network);
+        for perspective in Color::all() {
+            accumulator.refresh(&network, perspective, []);
+        }
+        assert_eq!(network.evaluate(&accumulator, Color::Black), 0);
     }
 
     /// A position and its mirror — turned through 180°, with colours, hands and
@@ -581,23 +663,25 @@ mod tests {
     #[test]
     fn a_position_and_its_mirror_evaluate_alike() {
         let network = Raw::random(&mut Rng::new(0x5EED_0002), 16, 8, 8).load();
-        let mut scores = HashSet::new();
-        for sfen in [
+        let sfens = [
             "startpos",
             "sfen lnsgkgsnl/1r5b1/pppppp1pp/6p2/9/2P4P1/PP1PPPP1P/1B5R1/LNSGKGSNL w - 4",
             MATSURI,
             MAX_MOVES,
             "sfen 4k4/9/9/9/9/9/9/9/4K4 b 2R2B4G4S4N4L18P 1",
             "sfen 8k/9/7G1/9/9/9/9/9/K8 w 2p 1",
-        ] {
+        ];
+        let mut scores = HashSet::new();
+        for sfen in sfens {
             let position = position(sfen);
             let score = evaluate(&network, &position);
             assert_eq!(score, evaluate(&network, &mirror(&position)), "{sfen}");
             scores.insert(score);
         }
-        assert!(
-            scores.len() > 3,
-            "the network barely tells them apart: {scores:?}"
+        assert_eq!(
+            scores.len(),
+            sfens.len(),
+            "the network ties some of them: {scores:?}"
         );
     }
 
@@ -634,13 +718,13 @@ mod tests {
     ///
     /// * first hidden layer: `8128 + 640 >> 6` clips to 127,
     ///   `3200 - 8128 + 6400 >> 6` is 23, and `-8128 >> 6` clips to 0;
-    /// * second: `4064 + 1472 >> 6` is 86, and `2921 - 1000 >> 6` is 30;
-    /// * output: `86 - 60 - 300` is -274, and -274 × 100 / 64 is -428 toward
+    /// * second: `8128 + 1472 >> 6` clips to 127, and `2921 - 1000 >> 6` is 30;
+    /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
     /// Sabotage: read the hidden layers' rows as columns, drop either end of
-    /// either clip, shift by 5 or by 7, drop the output bias, or round the
-    /// output down, and this fails.
+    /// either clip, lower the hidden layers' ceiling by one, shift by 5 or by
+    /// 7, drop the output bias, or round the output down, and this fails.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);
@@ -654,13 +738,13 @@ mod tests {
         ];
         raw.h1_weights = h1.to_vec();
         raw.h2_bias = vec![0, -1000];
-        raw.h2_weights = vec![32, 64, 100, 0, 127, 50];
+        raw.h2_weights = vec![64, 64, 100, 0, 127, 50];
         raw.out_bias = -300;
         raw.out_weights = vec![1, -2];
         raw.scale = (100, 64);
         let network = raw.load();
         let lone_kings = position("sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1");
-        assert_eq!(evaluate(&network, &lone_kings), -428);
+        assert_eq!(evaluate(&network, &lone_kings), -364);
     }
 
     /// Converting to centipawns favours neither sign.

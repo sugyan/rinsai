@@ -8,17 +8,36 @@ use crate::network::Network;
 /// each, the bias plus the column of every active input.
 ///
 /// A value, not a view into anything: a search keeps one per ply and derives
-/// each from its parent's with [`update`](Self::update), refreshing a side's
-/// half when that side's king moves.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// each from its parent's, with [`clone_from`](Clone::clone_from) and then
+/// [`update`](Self::update), refreshing a side's half when that side's king
+/// moves.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Accumulator {
     /// Black's half, then White's.
     values: Box<[i16]>,
 }
 
+impl Clone for Accumulator {
+    fn clone(&self) -> Self {
+        Self {
+            values: self.values.clone(),
+        }
+    }
+
+    /// Reuses `self`'s buffer when the two are shaped alike, as accumulators of
+    /// one network are.
+    fn clone_from(&mut self, source: &Self) {
+        if self.values.len() == source.values.len() {
+            self.values.copy_from_slice(&source.values);
+        } else {
+            *self = source.clone();
+        }
+    }
+}
+
 impl Accumulator {
-    /// An accumulator shaped for `network`, holding zeros until each half is
-    /// refreshed.
+    /// An accumulator shaped for `network`, whose halves are each to be
+    /// refreshed before it is read.
     pub fn new(network: &Network) -> Self {
         Self {
             values: vec![0; 2 * network.l1()].into_boxed_slice(),
@@ -171,5 +190,42 @@ mod tests {
             &[to.expect("a pawn")],
         );
         assert_eq!(accumulator.halves(&network, Color::Black), full);
+    }
+
+    /// An accumulator read with a network of another width panics rather than
+    /// being read short.
+    ///
+    /// Sabotage: drop the width check and this fails.
+    #[test]
+    #[should_panic(expected = "an accumulator shaped for another network")]
+    fn an_accumulator_is_read_only_with_the_network_it_was_shaped_for() {
+        let accumulator = Accumulator::new(&Raw::zero(4, 1, 1).load());
+        Raw::zero(2, 1, 1)
+            .load()
+            .evaluate(&accumulator, Color::Black);
+    }
+
+    /// Copying an accumulator into one of the same network reuses that one's
+    /// buffer, and copying it into one of another width still copies it.
+    ///
+    /// Sabotage: derive `Clone`, or copy into the buffer whatever the shapes,
+    /// and this fails.
+    #[test]
+    fn a_copy_into_an_accumulator_shaped_alike_reuses_its_buffer() {
+        let network = Raw::random(&mut Rng::new(0x5EED_0004), 4, 1, 1).load();
+        let mut parent = Accumulator::new(&network);
+        for perspective in Color::all() {
+            parent.refresh(&network, perspective, [0, INPUT_DIM - 1]);
+        }
+        let mut child = Accumulator::new(&network);
+        assert_ne!(child, parent);
+        let buffer = child.values.as_ptr();
+        child.clone_from(&parent);
+        assert_eq!(child, parent);
+        assert_eq!(child.values.as_ptr(), buffer);
+
+        let mut narrow = Accumulator::new(&Raw::zero(2, 1, 1).load());
+        narrow.clone_from(&parent);
+        assert_eq!(narrow, parent);
     }
 }

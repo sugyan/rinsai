@@ -1,10 +1,10 @@
 //! NNUE inference for [`rinsai`](https://github.com/sugyan/rinsai): the HalfKP
-//! inputs, the network file, and the [`Accumulator`] a search keeps per ply.
+//! inputs, the network file, and the [`Accumulator`].
 //!
 //! No crate calls this one yet. Its caller is `rinsai-search`'s evaluation,
-//! which owns what parallels the search: the stack of accumulators, and which
-//! inputs a move turns off and on. What is here is arithmetic on one network
-//! and one position — no game history, and no `shunsai`.
+//! which keeps the accumulators and works out which inputs a move turns off
+//! and on. What is here is arithmetic on one network and one position — no
+//! game history, and no `shunsai`.
 //!
 //! The arithmetic is scalar and safe.
 
