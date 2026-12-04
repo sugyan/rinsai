@@ -33,10 +33,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
 
-      # `rinsai-search`'s library is the search core, and its whole dependency
-      # tree has to keep compiling for wasm32. The `rinsai` binary is
-      # deliberately out of scope — it is stdio and process handling, which is
-      # native by construction.
+      # `rinsai-search`'s library is the search core and `rinsai-nnue`'s is NNUE
+      # inference, and their whole dependency trees have to keep compiling for
+      # wasm32. The `rinsai` binary is deliberately out of scope — it is stdio
+      # and process handling, which is native by construction.
       #
       # ⚠️ This catches only what fails to *compile*: an `std::arch` intrinsic,
       # or a dependency with no wasm build. It does **not** catch the std APIs
@@ -46,8 +46,8 @@ jobs:
       # built separately, whose search has been eliminated behind the first of
       # them; nothing in CI builds that. A green check is not a supported
       # target and must not be reported as one.
-      - name: rinsai-search compiles for wasm32
-        run: cargo check -p rinsai-search --lib --locked --target wasm32-unknown-unknown
+      - name: rinsai-search and rinsai-nnue compile for wasm32
+        run: cargo check -p rinsai-search -p rinsai-nnue --lib --locked --target wasm32-unknown-unknown
 
       # Doc comments link into each other and into the design record. A link
       # that no longer resolves — a renamed item, a moved module — is quiet

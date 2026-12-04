@@ -1,0 +1,19 @@
+[package]
+name = "rinsai-nnue"
+description = "rinsai's NNUE inference: HalfKP inputs, the network file, and the accumulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+shogi_core.workspace = true
+
+[dev-dependencies]
+shogi_usi_parser.workspace = true

@@ -56,6 +56,8 @@ rinsai/
 ├── crates/
 │   ├── rinsai-game/       # lib: the rules layer — legality-gated play, undo, 千日手 and
 │   │                      #      連続王手 adjudication; the match referee
+│   ├── rinsai-nnue/       # lib: NNUE inference — HalfKP inputs, the network file,
+│   │                      #      the accumulator
 │   ├── rinsai-search/     # lib: αβ + TT + qsearch + time management + repetition + eval
 │   │                      #      the only crate that depends on shunsai
 │   ├── rinsai/            # bin: the engine. USI on stdio by default
@@ -92,7 +94,7 @@ An entry marked with a phase arrives then; everything else exists today.
 | Self-play data | **Object storage** | the shard manifest: generator rev, seed, position count, opening set, label depth, checksum |
 | Game records, SPRT logs | local + object storage | `STRENGTH.md`: the verdict and the conditions it was reached under, plus positions the engine misplayed, as test fixtures |
 
-A `halfkp_256x2-32-32` network is almost entirely its feature transformer (125,388 × 256 × int16, 61 MiB), and E3–E4 produce dozens across generations; self-play data runs to tens of GB per generation. Neither belongs in git. The registry and the manifests do: they are the provenance chain that the pre-release scan and a WCSC appeal document both need. **The ledger is the artifact that has to be version-controlled — the weights are not.**
+A `halfkp_256x2-32-32` network is almost entirely its feature transformer (`INPUT_DIM` × 256 × int16, about 61 MiB), and E3–E4 produce dozens across generations; self-play data runs to tens of GB per generation. Neither belongs in git. The registry and the manifests do: they are the provenance chain that the pre-release scan and a WCSC appeal document both need. **The ledger is the artifact that has to be version-controlled — the weights are not.**
 
 ### Sparring opponents, and the run-vs-link boundary
 
@@ -160,7 +162,7 @@ issue, and does not hold E1 open.
 ### E3 — NNUE, first generation (size L — the biggest single step)
 
 - **The pipeline lands end-to-end as one batch, trusted on the deterministic checks in the verification line below before any strength claim** — until the loop closes, no component of it can be evaluated at all. Strength enters once, at the end: generation 0 over the material evaluation is a single large-margin SPRT.
-- **Start at `halfkp_256x2-32-32`.** HalfKP: king 81 × BonaPiece 1548 = 125,388 dimensions per perspective, ×2 perspectives → 256×2 → 32 → 32 → 1. Larger networks do not pay at first-generation data quality; iteration speed is what matters.
+- **Start at `halfkp_256x2-32-32`.** HalfKP — the own king's square crossed with every non-king piece's placement, in `rinsai-nnue`'s own numbering — per perspective, ×2 perspectives → 256×2 → 32 → 32 → 1. Larger networks do not pay at first-generation data quality; iteration speed is what matters.
 - **Dirty pieces are computed engine-side** from `piece_at` reads before `do_move`, leaving shunsai untouched. A `DirtyPieces`-returning API is considered *with measurement* only if it shows up in a profile. The accumulator stack parallels the search stack; refresh on own-king moves.
 - int16/int8 quantization with both SIMD backends (NEON for the development machine and aarch64 VMs, AVX2/VNNI for x86 production).
 - **Training written from scratch in PyTorch.** YaneuraOu's learner, nnue-pytorch and tanuki- are all GPL — readable, not portable; the recipes are ideas and therefore free. **The data format is also in-house**: fixed-length records of about 40 B, zstd shards, a manifest carrying generator rev and seed. Deliberately *not* PackedSfen-compatible.
