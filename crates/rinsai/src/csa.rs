@@ -1,8 +1,4 @@
 //! The engine as a client of a CSA-protocol server, such as floodgate.
-//!
-//! [`run`] plays a fixed number of games, one connection each, and logs every
-//! line sent and received on stderr. The search is the same one USI drives,
-//! through the same `SearchDriver`.
 
 // Never panic on what a server sends. ⚠️ `restriction` lints, so `-D warnings`
 // alone does not enable them.

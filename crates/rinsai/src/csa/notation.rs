@@ -86,7 +86,8 @@ impl CsaMove {
     }
 
     /// How `mv` is written when `board`'s side to move plays it, or `None` if
-    /// the board has no piece of that side where `mv` starts.
+    /// it cannot be: no piece of that side where `mv` starts, or a promotion of
+    /// a piece that cannot promote.
     pub(crate) fn from_move(mv: Move, board: &Position) -> Option<Self> {
         let color = board.side_to_move();
         Some(match mv {

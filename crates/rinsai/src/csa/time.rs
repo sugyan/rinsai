@@ -1,5 +1,4 @@
-//! Both players' clocks, kept in the server's own unit and charged only from
-//! the time the server says each move took.
+//! Both players' clocks, kept in the server's own unit.
 
 use std::time::Duration;
 
@@ -41,12 +40,12 @@ impl Clocks {
         }
     }
 
-    /// Charges `side` for a move the server timed at `units`.
+    /// Charges `side` `units` for one move.
     ///
     /// ⚠️ **The increment is credited before the move**, as floodgate does:
     /// a clock that credits it afterwards declares a flag fall the server never
-    /// did. An `Overrun` therefore means this model and the server disagree,
-    /// since the server accepted the move.
+    /// did. An `Overrun` on a move the server accepted therefore means this
+    /// model and the server disagree.
     pub(crate) fn charge(&mut self, side: Color, units: u64) -> Result<(), Overrun> {
         let i = side.array_index();
         let rule = self.rules[i];

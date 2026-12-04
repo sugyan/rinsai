@@ -314,11 +314,10 @@ mod tests {
 
     /// Setting one option must leave every other alone.
     ///
-    /// This is the test for the `Slot` indirection. Sabotage: dispatch on
-    /// `spec.kind` instead of `spec.slot` and add a second spin option —
-    /// `setoption name Threads value 4` then writes into `hash_mb` and this
-    /// goes red. Written as a loop over `OPTIONS` so it covers whatever the
-    /// table holds.
+    /// This is the test for the `Slot` indirection. Sabotage: dispatching on
+    /// `spec.kind` instead of `spec.slot`, a spin writing `hash_mb`, fails
+    /// this with `DeliveryMargin` reading as unchanged once set. Written as a
+    /// loop over `OPTIONS` so it covers whatever the table holds.
     #[test]
     fn setting_one_option_does_not_disturb_the_others() {
         for spec in OPTIONS {

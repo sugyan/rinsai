@@ -504,8 +504,9 @@ fn ours(table: &mut Table, token: &str, units: Option<u64>, out: &mut Vec<Action
     }
 }
 
-/// Charges `side` the server's time, or ours rounded up when the server sent
-/// none, and says so when the two models of the clock disagree.
+/// Charges `side` the server's time for one move. When the server sent none,
+/// it charges `measured` rounded up, or nothing without a measurement. Says so
+/// when the two models of the clock disagree.
 fn charge(
     table: &mut Table,
     side: Color,
