@@ -95,26 +95,21 @@ where
     // nothing in the log.
     let mut input = input;
     let mut buf = Vec::new();
-    // Set while the rest of a line already refused as too long is arriving,
-    // so that its tail is not read as a command of its own.
-    let mut discarding = false;
     loop {
         let line = match line::read_line(&mut input, &mut buf, line::MAX_LINE_BYTES) {
             Ok(LineRead::Eof) => break,
             Ok(LineRead::TooLong) => {
-                if !discarding {
-                    warn(&format!(
-                        "stdin: a line longer than {} bytes was discarded",
-                        line::MAX_LINE_BYTES
-                    ));
+                warn(&format!(
+                    "stdin: a line longer than {} bytes was discarded",
+                    line::MAX_LINE_BYTES
+                ));
+                if let Err(e) = line::skip_line(&mut input) {
+                    warn(&format!("stdin: {e}"));
+                    break;
                 }
-                discarding = true;
                 continue;
             }
             Ok(LineRead::Line { text, lossy }) => {
-                if std::mem::take(&mut discarding) {
-                    continue;
-                }
                 if lossy {
                     warn("stdin: a line was not valid UTF-8 and was read with replacements");
                 }

@@ -532,22 +532,48 @@ fn crlf_line_endings_work() {
 }
 
 /// A command padded past the line bound is discarded rather than run, tail
-/// included, and the line after it is read as usual. The `isready` sits at the
-/// *end* of the long line, so the tail is the part that would run. The padding
-/// is a mebibyte, so it needs raising only if the bound ever is.
+/// included, and the line after it is read as usual. Each padded line ends in
+/// `isready`, so its tail is the part that would run, and the eight differ in
+/// length by a byte each: whatever the bound below the padding, at least one
+/// of them leaves the whole word in its tail.
 ///
-/// Sabotage, each in `usi::run` and each failing this with two `readyok`:
-/// passing `usize::MAX / 2` as the bound, and never skipping the tail of a
-/// refused line.
+/// Sabotage, each in `usi::run` and each failing this with nine `readyok`:
+/// passing `usize::MAX / 2` as the bound, and dropping the `skip_line` call.
 #[test]
 fn a_line_past_the_length_bound_is_discarded_not_run() {
-    let script = format!("{}isready\nisready\nquit\n", " ".repeat(1 << 20));
+    let mut script = String::new();
+    for extra in 0..8 {
+        script.push_str(&" ".repeat((1 << 20) + extra));
+        script.push_str("isready\n");
+    }
+    script.push_str("isready\nquit\n");
     let lines = dialogue(&script);
     assert_eq!(
         lines.iter().filter(|l| *l == "readyok").count(),
         1,
         "{lines:?}"
     );
+}
+
+/// A `position` line longer than any game under floodgate's move limit needs
+/// is accepted whole, which is what a lower line bound would break. The search
+/// is handed the position the line describes, checked against one built
+/// independently, rather than the one before it.
+///
+/// Sabotage: `MAX_LINE_BYTES` lowered to 2 KiB fails this, with the job
+/// handed the initial position.
+#[test]
+fn a_position_line_longer_than_a_long_game_is_accepted() {
+    const FLOODGATE_MAX_PLIES: usize = 512;
+    // Kings stepping out and back, four plies a round, for twice the limit,
+    // then a pawn, so that the line does not end where it started.
+    let moves = "5i5h 5a5b 5h5i 5b5a ".repeat(2 * FLOODGATE_MAX_PLIES / 4);
+    let args = format!("startpos moves {moves}7g7f");
+    let (lines, recorded) =
+        dialogue_capturing(&format!("position {args}\ngo movetime 1\nquit\n"), false);
+    assert!(!lines.iter().any(|l| l.contains("error:")), "{lines:?}");
+    let expected = Game::from_usi_position(&args).expect("the fixture parses");
+    assert_eq!(recorded.jobs()[0].2, expected.sfen());
 }
 
 // ------------------------------------------------------------ search progress

@@ -1,14 +1,21 @@
 //! One protocol line at a time, with a bound on how much a peer can make the
 //! engine buffer.
 
+// Never panic on input. ⚠️ `restriction` lints, so `-D warnings` alone does
+// not enable them.
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
 use std::io::{self, BufRead, ErrorKind};
 
-/// The longest line, newline excluded, that a protocol reader accepts.
+/// The longest line a protocol reader accepts, its final `\n` excluded. A
+/// `\r` before it counts.
 ///
 /// ⚠️ Set too small, it refuses a legitimate line: the longest a peer really
-/// sends is a USI `position … moves …` for a long game, a few kilobytes. The
-/// bound exists so that a peer which never sends a newline cannot grow the
-/// buffer until the process dies.
+/// sends is a USI `position … moves …` for a long game, and
+/// `a_position_line_longer_than_a_long_game_is_accepted` holds the bound above
+/// one. The bound exists so that a peer which never sends a newline cannot
+/// grow the buffer until the process dies.
 pub(crate) const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// What one call to [`read_line`] found.
@@ -25,9 +32,8 @@ pub(crate) enum LineRead {
         lossy: bool,
     },
     /// More than `max` bytes arrived before a newline. ⚠️ Only those bytes are
-    /// consumed, so the next call returns the rest of the same line — as more
-    /// `TooLong`, or as a `Line` that is really its tail. A caller that goes on
-    /// reading has to discard that tail itself.
+    /// consumed: a caller that reads on calls [`skip_line`] first, or the rest
+    /// of the refused line comes back as lines of its own.
     TooLong,
 }
 
@@ -54,7 +60,7 @@ pub(crate) fn read_line<R: BufRead>(
         }
         let newline = available.iter().position(|&b| b == b'\n');
         let wanted = newline.map_or(available.len(), |i| i + 1);
-        // The newline itself does not count against the bound.
+        // The final `\n` does not count against the bound.
         let room = max + 1 - buf.len();
         if wanted > room || (newline.is_none() && wanted == room) {
             let take = wanted.min(room);
@@ -65,6 +71,31 @@ pub(crate) fn read_line<R: BufRead>(
         input.consume(wanted);
         if newline.is_some() {
             return Ok(finish(buf));
+        }
+    }
+}
+
+/// Consumes the rest of the current line, through its `\n` or to the end of
+/// input, without buffering any of it.
+pub(crate) fn skip_line<R: BufRead>(input: &mut R) -> io::Result<()> {
+    loop {
+        let available = match input.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return Ok(());
+        }
+        match available.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                input.consume(i + 1);
+                return Ok(());
+            }
+            None => {
+                let all = available.len();
+                input.consume(all);
+            }
         }
     }
 }
@@ -90,6 +121,8 @@ mod tests {
 
     use super::*;
 
+    /// Every line `input` gives a caller that skips the rest of a refused one,
+    /// as both protocol readers do.
     fn lines(input: &[u8], max: usize, chunk: usize) -> Vec<LineRead> {
         // A tiny `BufReader` capacity makes `fill_buf` hand out a few bytes at
         // a time, so the bound is crossed in the middle of a refill as well as
@@ -100,8 +133,10 @@ mod tests {
         loop {
             let read = read_line(&mut reader, &mut buf, max).unwrap();
             assert!(buf.len() <= max + 1, "buffered {} bytes", buf.len());
-            if read == LineRead::Eof {
-                return out;
+            match read {
+                LineRead::Eof => return out,
+                LineRead::TooLong => skip_line(&mut reader).unwrap(),
+                LineRead::Line { .. } => {}
             }
             out.push(read);
         }
@@ -115,32 +150,42 @@ mod tests {
     }
 
     /// A line of exactly `max` bytes is accepted and one byte more is not,
-    /// however the input happens to be chunked.
+    /// with or without a final newline and however the input happens to be
+    /// chunked, and nothing of a refused line comes back after it.
+    ///
+    /// Sabotage: `skip_line` returning at once fails this, with the refused
+    /// line's tail read as a line of its own.
     #[test]
     fn the_bound_is_exact_at_every_chunking() {
         for chunk in [1, 2, 3, 5, 64] {
             assert_eq!(lines(b"abcd\n", 4, chunk), vec![line("abcd")], "{chunk}");
-            // The refusal consumes `max + 1` bytes, so what comes back next
-            // is the tail of the same line: here only its newline.
+            assert_eq!(lines(b"abcd", 4, chunk), vec![line("abcd")], "{chunk}");
             assert_eq!(
-                lines(b"abcde\nok\n", 4, chunk),
-                vec![LineRead::TooLong, line(""), line("ok")],
+                lines(b"abcdefgh\nok\n", 4, chunk),
+                vec![LineRead::TooLong, line("ok")],
+                "{chunk}"
+            );
+            assert_eq!(
+                lines(b"abcde", 4, chunk),
+                vec![LineRead::TooLong],
+                "{chunk}"
+            );
+            // The `\r` of a CRLF line counts against the bound.
+            assert_eq!(lines(b"abc\r\n", 4, chunk), vec![line("abc")], "{chunk}");
+            assert_eq!(
+                lines(b"abcd\r\n", 4, chunk),
+                vec![LineRead::TooLong],
                 "{chunk}"
             );
         }
     }
 
-    /// The case the bound exists for: no newline ever arrives, and the reader
-    /// still returns with a bounded buffer instead of growing it.
+    /// The case the bound exists for: no newline ever arrives, and the input
+    /// is refused and skipped with a buffer `lines` holds to the bound.
     #[test]
-    fn a_line_that_never_ends_is_refused_in_bounded_pieces() {
+    fn a_line_that_never_ends_is_refused_and_skipped() {
         let endless = vec![b'x'; 10_000];
-        let read = lines(&endless, 64, 7);
-        assert!(
-            read.iter()
-                .all(|r| r == &LineRead::TooLong || matches!(r, LineRead::Line { .. }))
-        );
-        assert!(read.iter().filter(|r| **r == LineRead::TooLong).count() >= 10_000 / 65);
+        assert_eq!(lines(&endless, 64, 7), vec![LineRead::TooLong]);
     }
 
     #[test]
