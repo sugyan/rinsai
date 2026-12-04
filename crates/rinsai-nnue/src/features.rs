@@ -1,9 +1,9 @@
 //! HalfKP: for each side's view of the board, one input per non-king piece,
 //! crossed with the square that side's own king stands on.
 //!
-//! The numbering is this crate's own. ⚠️ A network file names it only by the
-//! feature set number `HALFKP`, so changing the numbering but not that number
-//! loads every earlier network with its inputs reassigned.
+//! The numbering is this crate's own. ⚠️ A renumbering that keeps both
+//! `HALFKP` and [`INPUT_DIM`] loads every earlier network with its inputs
+//! reassigned.
 
 use shogi_core::{Color, Hand, Piece, PieceKind, Square};
 
@@ -221,9 +221,10 @@ mod tests {
         }
     }
 
-    /// One placement of each board kind and one ordinal of each hand kind, for
-    /// both owners in both views, keep their inputs: a renumbering fails here
-    /// even when it stays one-to-one and alike in both views.
+    /// One placement of each board kind and one ordinal of each hand kind,
+    /// spread over both owners and both views, keep their inputs: a
+    /// renumbering that moves one of them fails here even when it stays
+    /// one-to-one and alike in both views.
     ///
     /// Sabotage: turn Black's view instead of White's, or White's by
     /// reflecting its ranks; number the opponent's pieces first, on the board,
@@ -232,7 +233,7 @@ mod tests {
     /// ordinals down; or swap pawns with lances, silvers with bishops, or the
     /// silvers' ordinals with the golds' in hand — and this fails.
     #[test]
-    fn the_numbering_keeps_every_input_where_it_was() {
+    fn the_numbering_keeps_its_pinned_inputs_where_they_were() {
         use Color::{Black, White};
         use PieceKind::{Bishop, Gold, Knight, Lance, Pawn, ProBishop, ProRook, Rook, Silver};
         let king = |perspective| match perspective {

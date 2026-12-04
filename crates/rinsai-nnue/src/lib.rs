@@ -2,9 +2,9 @@
 //! inputs, the network file, and the [`Accumulator`].
 //!
 //! No crate calls this one yet. Its caller is `rinsai-search`'s evaluation,
-//! which keeps the accumulators and works out which inputs a move turns off
-//! and on. What is here is arithmetic on one network and one position — no
-//! game history, and no `shunsai`.
+//! which works out which inputs a move turns off and on. What is here is
+//! arithmetic on one network and one position — no game history, and no
+//! `shunsai`.
 //!
 //! The arithmetic is scalar and safe.
 

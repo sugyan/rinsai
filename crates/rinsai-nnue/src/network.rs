@@ -36,7 +36,6 @@ use crate::features::{INPUT_DIM, MAX_ACTIVE};
 
 pub(crate) const MAGIC: [u8; 8] = *b"RINSAINN";
 pub(crate) const VERSION: u32 = 1;
-/// The feature set the `features` module numbers.
 pub(crate) const HALFKP: u32 = 1;
 const HEADER_BYTES: usize = MAGIC.len() + 6 * 4 + 2 * 4;
 
@@ -437,9 +436,10 @@ mod tests {
     /// before.
     ///
     /// Sabotage: change the magic, the version or the feature set's number;
-    /// refuse a version, a feature set or an input count only when it is too
-    /// large; accept a layer size of 0, refuse one at its limit, or accept a
-    /// scale of 0; or drop the length check — and this fails.
+    /// compare the magic from its second byte; refuse a version, a feature set
+    /// or an input count only when it is too large; accept a layer size of 0,
+    /// refuse one at its limit, or accept a scale of 0; or drop the length
+    /// check — and this fails.
     #[test]
     fn a_file_past_a_limit_of_its_header_or_length_is_refused() {
         assert_eq!((MAGIC, VERSION, HALFKP), (*b"RINSAINN", 1, 1));
@@ -449,7 +449,9 @@ mod tests {
             load_network(&raw.encode()).map(drop)
         };
         assert!(load(&|_| {}).is_ok());
-        assert_eq!(load(&|raw| raw.magic[7] = b'M'), Err(LoadError::Magic));
+        for byte in 0..MAGIC.len() {
+            assert_eq!(load(&|raw| raw.magic[byte] ^= 1), Err(LoadError::Magic));
+        }
         for version in [VERSION - 1, VERSION + 1] {
             assert_eq!(
                 load(&|raw| raw.version = version),
@@ -533,11 +535,13 @@ mod tests {
     ///
     /// Sabotage: leave the bias out of a layer's bound, sum its weights with
     /// their signs, or take the magnitude of that sum; chunk a hidden layer's
-    /// rows by its outputs; refuse a hidden layer's or the output's sum of
-    /// exactly `i32::MAX`; leave the output's weights out of its bound, or drop
-    /// that bound; drop the scaled bound, or scale by the output bias alone, by
-    /// the numerator alone, or by the scale's whole part; refuse at the scaled
-    /// bound itself; or convert to centipawns in `i32` — and this fails.
+    /// rows by its outputs, or check its outputs from the second on, or only
+    /// its first three; refuse a hidden layer's or the output's sum of exactly
+    /// `i32::MAX`; leave the output's weights, or only its last weight, out of
+    /// its bound, or drop that bound; drop the scaled bound, or scale by the
+    /// output bias alone, by the numerator alone, or by the scale's whole part;
+    /// refuse at the scaled bound itself, or admit one past it; or convert to
+    /// centipawns in `i32` — and this fails.
     #[test]
     fn the_layer_bounds_admit_i32_max_and_no_more() {
         let load = |edit: &dyn Fn(&mut Raw)| {
@@ -552,12 +556,20 @@ mod tests {
             load(&|raw| raw.h1_bias[2] = i32::MIN).err(),
             refused("first hidden layer", 2)
         );
+        assert_eq!(
+            load(&|raw| raw.h1_bias[0] = i32::MIN).err(),
+            refused("first hidden layer", 0)
+        );
         let past = |raw: &mut Raw| {
             raw.h2_weights[3] = 1;
             raw.h2_weights[5] = -1;
             raw.h2_bias[1] = i32::MAX - 2 * i32::from(ACTIVATION_MAX) + 1;
         };
         assert_eq!(load(&past).err(), refused("second hidden layer", 1));
+        assert_eq!(
+            load(&|raw| raw.h2_bias[3] = i32::MIN).err(),
+            refused("second hidden layer", 3)
+        );
 
         assert!(load(&|raw| raw.out_bias = i32::MAX).is_ok());
         assert_eq!(
@@ -565,7 +577,7 @@ mod tests {
             refused("output layer", 0)
         );
         let past = |raw: &mut Raw| {
-            raw.out_weights[0] = 1;
+            raw.out_weights[3] = 1;
             raw.out_bias = i32::MAX - i32::from(ACTIVATION_MAX) + 1;
         };
         assert_eq!(load(&past).err(), refused("output layer", 0));
@@ -585,6 +597,12 @@ mod tests {
         let lone_kings = position("sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1");
         assert_eq!(evaluate(&network, &lone_kings), i32::MAX);
         assert_eq!(load(&scaled(at + 1)).err(), Some(LoadError::ScaleBound));
+        let doubled = |raw: &mut Raw| {
+            raw.out_bias = 1 << 30;
+            raw.scale = (2, 1);
+        };
+        assert_eq!(2 * (1_i64 << 30), i64::from(i32::MAX) + 1);
+        assert_eq!(load(&doubled).err(), Some(LoadError::ScaleBound));
     }
 
     /// A feature transformer output whose bias and weights, in magnitude, sum
@@ -614,8 +632,8 @@ mod tests {
             }
         }
 
-        let mut raw = Raw::zero(2, 1, 1);
-        raw.ft_weights[2 * (INPUT_DIM - 1) + 1] = 863;
+        let mut raw = Raw::zero(3, 1, 1);
+        raw.ft_weights[3 * (INPUT_DIM - 1) + 1] = 863;
         assert_eq!(
             load_network(&raw.encode()).err(),
             Some(LoadError::AccumulatorBound { output: 1 })

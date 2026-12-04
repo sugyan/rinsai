@@ -198,18 +198,29 @@ mod tests {
     /// Sabotage: drop the width check and this fails.
     #[test]
     #[should_panic(expected = "an accumulator shaped for another network")]
-    fn an_accumulator_is_read_only_with_the_network_it_was_shaped_for() {
+    fn an_accumulator_is_read_only_with_a_network_of_its_width() {
         let accumulator = Accumulator::new(&Raw::zero(4, 1, 1).load());
         Raw::zero(2, 1, 1)
             .load()
             .evaluate(&accumulator, Color::Black);
     }
 
+    /// An accumulator written with a network of another width panics.
+    ///
+    /// Sabotage: check the width only when reading, or only that the
+    /// accumulator is no wider than the network, and this fails.
+    #[test]
+    #[should_panic(expected = "an accumulator shaped for another network")]
+    fn an_accumulator_is_written_only_with_a_network_of_its_width() {
+        let mut accumulator = Accumulator::new(&Raw::zero(2, 1, 1).load());
+        accumulator.refresh(&Raw::zero(4, 1, 1).load(), Color::Black, []);
+    }
+
     /// Copying an accumulator into one of the same network reuses that one's
     /// buffer, and copying it into one of another width still copies it.
     ///
-    /// Sabotage: derive `Clone`, or copy into the buffer whatever the shapes,
-    /// and this fails.
+    /// Sabotage: derive `Clone`, or copy into the buffer whatever the shapes
+    /// or whenever it is no shorter than the source, and this fails.
     #[test]
     fn a_copy_into_an_accumulator_shaped_alike_reuses_its_buffer() {
         let network = Raw::random(&mut Rng::new(0x5EED_0004), 4, 1, 1).load();
@@ -227,5 +238,8 @@ mod tests {
         let mut narrow = Accumulator::new(&Raw::zero(2, 1, 1).load());
         narrow.clone_from(&parent);
         assert_eq!(narrow, parent);
+        let mut wide = Accumulator::new(&Raw::zero(8, 1, 1).load());
+        wide.clone_from(&parent);
+        assert_eq!(wide, parent);
     }
 }
