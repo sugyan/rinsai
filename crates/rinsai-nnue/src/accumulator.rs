@@ -105,9 +105,11 @@ mod tests {
 
     /// Updating input by input lands where refreshing the new inputs does, over
     /// a long random walk of input sets within [`MAX_ACTIVE`], one view at a
-    /// time. One accumulator is refreshed throughout, so a refresh that does not
-    /// start again from the bias fails here too, and so do a column taken off
-    /// where it should go on and an update to the other view's half.
+    /// time, with one accumulator refreshed throughout.
+    ///
+    /// Sabotage: have a refresh add the bias onto what was there, an update take
+    /// an added column off, or either one write the other view's half, and this
+    /// fails.
     #[test]
     fn an_update_lands_where_a_refresh_does() {
         let mut rng = Rng::new(0x5EED_0003);
@@ -141,10 +143,10 @@ mod tests {
         }
     }
 
-    /// At the bound, where a bias of 11 and every weight at 862 sum a full set
-    /// to exactly `i16::MAX`, a pawn's move updates without overflowing.
-    /// Catches an update that adds before it removes, which passes through one
-    /// input more than a set holds.
+    /// At the bound, where a full set sums to exactly `i16::MAX`, a pawn's move
+    /// updates without overflowing.
+    ///
+    /// Sabotage: add before removing and this overflows.
     #[test]
     fn an_update_at_the_bound_takes_off_before_it_puts_on() {
         let mut raw = Raw::zero(1, 1, 1);

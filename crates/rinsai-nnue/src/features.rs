@@ -184,9 +184,11 @@ mod tests {
 
     /// In both views, every input belongs to exactly one king square with one
     /// owner's piece of one board kind on one square, or with one owner's
-    /// ordinal of one hand kind. Catches two pieces sharing a weight row, an
-    /// input past the end of a network, and an input no piece reaches, whose
-    /// weights would never train.
+    /// ordinal of one hand kind: none is shared, none unreached, none past
+    /// `INPUT_DIM`.
+    ///
+    /// Sabotage: start the hand inputs one earlier (`HAND_BASE - 1`), or make a
+    /// king's block one input wider or one narrower, and this fails.
     #[test]
     fn the_inputs_number_every_piece_placement_exactly_once() {
         for perspective in Color::all() {
@@ -219,9 +221,11 @@ mod tests {
     }
 
     /// The four promoted minor pieces take a gold's input, every other kind
-    /// keeps its own, and a king has none. Catches a fold of one kind too many
-    /// or too few, which the numbering test cannot see: it places one piece per
-    /// board kind, so a promoted silver read as a silver passes it.
+    /// keeps its own, and a king has none.
+    ///
+    /// Sabotage: read a promoted silver as a silver and this fails while the
+    /// numbering test, which places one piece per board kind, passes; fold a
+    /// promoted bishop into gold and both fail.
     #[test]
     fn only_the_promoted_minor_pieces_share_a_golds_inputs() {
         let king = Square::SQ_5I;
@@ -244,8 +248,10 @@ mod tests {
 
     /// A full set activates one input per non-king piece in each view, all of
     /// them distinct, and two lone kings activate none. The second position
-    /// holds all 38 in one hand, the most any ordinal range is pushed. Catches a
-    /// piece counted twice or not at all.
+    /// holds a whole set in one hand, which fills every ordinal range.
+    ///
+    /// Sabotage: count a hand of n as ordinals 1 to n - 1, or count Black's hand
+    /// twice, and this fails.
     #[test]
     fn a_full_set_activates_one_input_per_non_king_piece() {
         for (sfen, expected) in [
@@ -265,8 +271,10 @@ mod tests {
     }
 
     /// A hand of n activates ordinals 1 to n, and there is no ordinal 0 and none
-    /// past a set's count. Catches a hand read from ordinal 0, which drops its
-    /// last piece, and a promoted kind that does not go back to hand as its base.
+    /// past a set's count.
+    ///
+    /// Sabotage: count a hand from ordinal 0, let `hand_index` take one ordinal
+    /// past a set's count, or have it skip the unpromotion, and this fails.
     #[test]
     fn a_hand_of_n_activates_its_first_n_ordinals() {
         let king = Square::SQ_5I;

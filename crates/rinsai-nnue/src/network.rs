@@ -35,7 +35,7 @@ pub(crate) const MAGIC: [u8; 8] = *b"RINSAINN";
 pub(crate) const VERSION: u32 = 1;
 /// The feature set the `features` module numbers.
 pub(crate) const HALFKP: u32 = 1;
-pub(crate) const HEADER_BYTES: usize = MAGIC.len() + 6 * 4 + 2 * 4;
+const HEADER_BYTES: usize = MAGIC.len() + 6 * 4 + 2 * 4;
 
 /// The clipped ReLU's ceiling: an activation of 1.0.
 const ACTIVATION_MAX: u8 = 127;
@@ -45,9 +45,9 @@ const WEIGHT_SHIFT: u32 = 6;
 /// The widest accumulator half a file may declare. It keeps a file's length in
 /// `u32`, and with [`MAX_HIDDEN`] it sizes the forward pass's buffers, which
 /// live on the stack.
-pub(crate) const MAX_L1: usize = 2048;
+const MAX_L1: usize = 2048;
 /// The most outputs either hidden layer may declare.
-pub(crate) const MAX_HIDDEN: usize = 128;
+const MAX_HIDDEN: usize = 128;
 
 /// A network [`load_network`] accepted, and so one whose every sum stays in
 /// range on a position within one shogi set.
@@ -115,8 +115,8 @@ impl Network {
         to_centipawns(self.out_bias + dot(&self.out_weights, second), self.scale)
     }
 
-    /// Refuses a network whose sums could leave their types, on any position
-    /// within one shogi set.
+    /// Refuses a network unless the magnitudes of its biases and weights keep
+    /// every sum within its type, on any position within one shogi set.
     fn check_bounds(&self) -> Result<(), LoadError> {
         let mut widest = vec![0; self.l1];
         for column in self.ft_weights.chunks_exact(self.l1) {
@@ -191,16 +191,16 @@ fn dot(row: &[i8], input: &[u8]) -> i32 {
 
 /// `raw` output units in centipawns.
 ///
-/// ⚠️ Rounds toward zero. Rounding down would shade every negative evaluation a
-/// point below the positive one of the same size.
+/// ⚠️ Rounds toward zero, so `-raw` converts to the negation of what `raw`
+/// does; rounding down would not.
 fn to_centipawns(raw: i32, (numerator, denominator): (i32, i32)) -> i32 {
     let centipawns = i64::from(raw) * i64::from(numerator) / i64::from(denominator);
     i32::try_from(centipawns).expect("the loader bounds every evaluation to i32")
 }
 
-/// Reads a network file, refusing one this crate cannot evaluate exactly: a
-/// format, feature set or shape it does not know, a length that does not match
-/// the shape, or weights whose sums could overflow.
+/// Reads a network file, refusing a format, feature set or shape this crate
+/// does not know, a length that does not match the shape, and a network whose
+/// biases and weights, in magnitude, do not keep every sum within its type.
 pub fn load_network(bytes: &[u8]) -> Result<Network, LoadError> {
     let mut input = Reader(bytes);
     if input.take(MAGIC.len())? != MAGIC {
@@ -338,12 +338,14 @@ pub enum LoadError {
     Scale { numerator: i32, denominator: i32 },
     /// A length that does not match the header's shape.
     Length { expected: usize, found: usize },
-    /// A feature transformer output that a position within one set could take
-    /// out of `i16`.
+    /// A feature transformer output whose bias plus [`MAX_ACTIVE`] times its
+    /// widest weight, in magnitude, passes `i16::MAX`.
     AccumulatorBound { output: usize },
-    /// A layer output whose sum could leave `i32`.
+    /// A layer output whose bias plus every weight at a full activation, in
+    /// magnitude, passes `i32::MAX`.
     SumBound { layer: &'static str, output: usize },
-    /// An evaluation that could leave `i32` once scaled to centipawns.
+    /// An output bound, as [`SumBound`](Self::SumBound) takes it, that passes
+    /// `i32::MAX` once scaled to centipawns.
     ScaleBound,
 }
 
@@ -376,13 +378,14 @@ impl fmt::Display for LoadError {
             }
             Self::AccumulatorBound { output } => write!(
                 f,
-                "feature transformer output {output} can leave i16 with {MAX_ACTIVE} inputs active"
+                "feature transformer output {output}: |bias| + {MAX_ACTIVE} × the widest |weight| passes i16"
             ),
-            Self::SumBound { layer, output } => {
-                write!(f, "{layer} output {output} can leave i32")
-            }
+            Self::SumBound { layer, output } => write!(
+                f,
+                "{layer} output {output}: |bias| + {ACTIVATION_MAX} × Σ|weight| passes i32"
+            ),
             Self::ScaleBound => {
-                f.write_str("an evaluation can leave i32 once scaled to centipawns")
+                f.write_str("the output's bound passes i32 once scaled to centipawns")
             }
         }
     }
@@ -400,10 +403,12 @@ mod tests {
     use crate::board_index;
     use crate::testing::{MATSURI, MAX_MOVES, Raw, Rng, evaluate, mirror, position};
 
-    /// Each block of a file lands in the field it was written for. The three
-    /// widths differ and the values are random, so a block read in the wrong
-    /// order or a value read big-endian fails here, and so does a column taken
-    /// from the wrong end of the feature transformer.
+    /// Each block of a file lands in the field it was written for, on a file
+    /// whose three widths differ and whose values are random.
+    ///
+    /// Sabotage: read the first hidden layer's weights before its bias, read
+    /// `i16` big-endian, or take the feature transformer's columns from the far
+    /// end, and this fails.
     #[test]
     fn every_block_is_read_where_it_was_written() {
         let mut rng = Rng::new(0x5EED_0001);
@@ -424,7 +429,11 @@ mod tests {
     }
 
     /// Each limit refuses a file one step past it, and names what was wrong.
-    /// Catches a check that is missing, or that compares the wrong way round.
+    ///
+    /// Sabotage: accept a layer size of 0 or a scale of 0; drop the length
+    /// check, the output layer's bound or the scaled one; leave the bias out of
+    /// a layer's bound, or sum its weights with their signs; or refuse a hidden
+    /// layer's sum of exactly `i32::MAX` — and this fails.
     #[test]
     fn a_file_one_step_past_any_limit_is_refused() {
         let load = |edit: &dyn Fn(&mut Raw)| {
@@ -509,7 +518,7 @@ mod tests {
             })
         );
         let past = |raw: &mut Raw| {
-            raw.h2_weights[5] = 1;
+            raw.h2_weights[5] = -1;
             raw.h2_bias[1] = i32::MAX - i32::from(ACTIVATION_MAX) + 1;
         };
         assert_eq!(
@@ -536,34 +545,36 @@ mod tests {
         assert_eq!(load(&scaled(2048)), Err(LoadError::ScaleBound));
     }
 
-    /// The accumulator bound is exact: a bias of 11 and every weight 862 put a
-    /// full set at `i16::MAX`, and one more on the bias is refused. Catches a
-    /// bound checked against fewer inputs than a set holds, or a bias left out
-    /// of it.
+    /// The accumulator bound is exact: a network whose bias and weights, in
+    /// magnitude, sum a full set to `i16::MAX` loads, whatever their signs, and
+    /// one more on the bias is refused.
+    ///
+    /// Sabotage: check against one input fewer than a set holds, leave the bias
+    /// out, or take the widest weight with its sign, and this fails.
     #[test]
     fn the_accumulator_bound_is_exact() {
-        let load = |bias| {
+        let load = |bias, weight| {
             let mut raw = Raw::zero(1, 1, 1);
             raw.ft_bias.fill(bias);
-            raw.ft_weights.fill(862);
-            load_network(&raw.encode())
+            raw.ft_weights.fill(weight);
+            load_network(&raw.encode()).err()
         };
         assert_eq!(11 + MAX_ACTIVE as i16 * 862, i16::MAX);
-        assert!(load(11).is_ok());
-        assert_eq!(
-            load(12).err(),
-            Some(LoadError::AccumulatorBound { output: 0 })
-        );
-        assert_eq!(
-            load(-12).err(),
-            Some(LoadError::AccumulatorBound { output: 0 })
-        );
+        let refused = Some(LoadError::AccumulatorBound { output: 0 });
+        for weight in [862, -862] {
+            for bias in [11, -11] {
+                assert_eq!(load(bias, weight), None);
+                assert_eq!(load(bias + bias.signum(), weight), refused);
+            }
+        }
     }
 
     /// A position and its mirror — turned through 180°, with colours, hands and
-    /// the side to move swapped — evaluate alike on any network. Catches
-    /// White's view misread in either half: a square not turned, or its own
-    /// pieces taken for the opponent's.
+    /// the side to move swapped — evaluate alike.
+    ///
+    /// Sabotage: leave White's view unturned, for the king's block, a board
+    /// square, or both; or tell a piece's side by its colour rather than by
+    /// whose view it is, on the board, in hand, or both — and this fails.
     ///
     /// ⚠️ It can fail only on a network that tells the positions apart, so it
     /// asserts that their scores differ.
@@ -590,11 +601,13 @@ mod tests {
         );
     }
 
-    /// The first hidden layer reads the side to move's half first. A network
-    /// that reads only the front half, on a pawn only Black's view has as an
-    /// input of its own, scores the position for Black to move and not for
-    /// White. Catches the halves taken the other way round, which the mirror
-    /// test cannot see: swapping them swaps its two sides, and they stay equal.
+    /// The first hidden layer reads the side to move's half, then the other
+    /// side's: it weighs the front half twice as heavily as the back, and only
+    /// one input, Black's view of a black pawn, has a nonzero column.
+    ///
+    /// Sabotage: swap the halves, or read the side to move's twice, and this
+    /// fails. The mirror test passes the swap: it swaps that test's two sides,
+    /// and they stay equal.
     #[test]
     fn the_side_to_move_is_read_first() {
         let pawn = board_index(
@@ -607,12 +620,13 @@ mod tests {
         let mut raw = Raw::zero(4, 1, 1);
         raw.ft_weights[4 * pawn..][..4].fill(100);
         raw.h1_weights[..4].fill(16);
+        raw.h1_weights[4..].fill(8);
         raw.h2_weights[0] = 64;
         raw.out_weights[0] = 1;
         let network = raw.load();
         let sfen = |side| format!("sfen 4k4/9/9/9/9/9/2P6/9/4K4 {side} - 1");
         assert_eq!(evaluate(&network, &position(&sfen("b"))), 100);
-        assert_eq!(evaluate(&network, &position(&sfen("w"))), 0);
+        assert_eq!(evaluate(&network, &position(&sfen("w"))), 50);
     }
 
     /// One forward pass, worked by hand. With no input active both halves are the
@@ -624,8 +638,9 @@ mod tests {
     /// * output: `86 - 60 - 300` is -274, and -274 × 100 / 64 is -428 toward
     ///   zero.
     ///
-    /// Catches a hidden layer's rows read as columns, a clip missing at either
-    /// end, a shift by the wrong amount, and the output rounded down.
+    /// Sabotage: read the hidden layers' rows as columns, drop either end of
+    /// either clip, shift by 5 or by 7, drop the output bias, or round the
+    /// output down, and this fails.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);
@@ -648,9 +663,10 @@ mod tests {
         assert_eq!(evaluate(&network, &lone_kings), -428);
     }
 
-    /// Converting to centipawns favours neither sign. Catches the division
-    /// replaced by a shift or a Euclidean division, either of which rounds a
-    /// negative output down.
+    /// Converting to centipawns favours neither sign.
+    ///
+    /// Sabotage: divide with `div_euclid`, or shift instead of dividing, and this
+    /// fails.
     #[test]
     fn the_conversion_to_centipawns_favours_neither_sign() {
         for scale in [(100, 8128), (3, 2), (1, 64)] {
