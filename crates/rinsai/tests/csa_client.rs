@@ -4,11 +4,12 @@
 //! The searcher's moves are chosen here, never by the engine, and the server
 //! echoes whatever arrives.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::ExitCode;
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rinsai::csa::{CONFIG_ERROR_STATUS, Config, run};
 use rinsai_search::{BestMove, InfoSink, SearchJob, Searcher};
@@ -83,11 +84,15 @@ fn summary(us: &str) -> String {
 fn serve(games: usize, script: impl Fn(&mut Conn) + Send + 'static) -> (u16, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).expect("a listener can poll");
     let handle = thread::spawn(move || {
         for _ in 0..games {
-            let (stream, _) = listener.accept().expect("the client connects");
+            let stream = accept(&listener);
             stream
                 .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(20)))
                 .unwrap();
             let mut conn = Conn {
                 reader: BufReader::new(stream.try_clone().unwrap()),
@@ -97,6 +102,34 @@ fn serve(games: usize, script: impl Fn(&mut Conn) + Send + 'static) -> (u16, Joi
         }
     });
     (port, handle)
+}
+
+/// The next connection, failing the test rather than hanging it when none
+/// comes.
+fn accept(listener: &TcpListener) -> TcpStream {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).expect("a stream can block");
+                return stream;
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("the client did not connect: {e}"),
+        }
+    }
+}
+
+/// Runs the client to its end, failing the test rather than hanging it.
+fn play(config: Config, searcher: Scripted) -> ExitCode {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(run(&config, searcher));
+    });
+    rx.recv_timeout(Duration::from_secs(60))
+        .expect("the client returns")
 }
 
 fn config(port: u16, games: &str) -> Config {
@@ -162,7 +195,7 @@ fn a_game_is_played_and_the_client_logs_out() {
         c.send("#WIN");
         c.expect("LOGOUT");
     });
-    let code = run(&config(port, "1"), Scripted { hold: false });
+    let code = play(config(port, "1"), Scripted { hold: false });
     server.join().expect("the server's script held");
     assert!(same(code, ExitCode::SUCCESS), "{code:?}");
 }
@@ -178,13 +211,16 @@ fn an_answer_for_a_game_that_ended_is_never_sent() {
         c.send("#CHUDAN");
         c.expect("LOGOUT");
     });
-    let code = run(&config(port, "1"), Scripted { hold: true });
+    let code = play(config(port, "1"), Scripted { hold: true });
     server.join().expect("the server's script held");
     assert!(same(code, ExitCode::SUCCESS), "{code:?}");
 }
 
-/// A CSA server ends the connection with the game, so each game is a login
-/// of its own.
+/// Two games take two connections, each with its own login: a client that
+/// plays only one fails the server's second accept.
+///
+/// Sabotage: `run` stopping one game short fails this, and every other test
+/// in this file, at the server's accept.
 #[test]
 fn each_game_is_a_connection_of_its_own() {
     let (port, server) = serve(2, |c| {
@@ -196,7 +232,7 @@ fn each_game_is_a_connection_of_its_own() {
         c.send("#WIN");
         c.expect("LOGOUT");
     });
-    let code = run(&config(port, "2"), Scripted { hold: false });
+    let code = play(config(port, "2"), Scripted { hold: false });
     server.join().expect("the server's script held");
     assert!(same(code, ExitCode::SUCCESS), "{code:?}");
 }
@@ -207,7 +243,7 @@ fn a_refused_login_exits_with_the_configuration_status() {
         c.expect("LOGIN tester ");
         c.send("LOGIN:incorrect");
     });
-    let code = run(&config(port, "1"), Scripted { hold: false });
+    let code = play(config(port, "1"), Scripted { hold: false });
     server.join().expect("the server's script held");
     assert!(same(code, ExitCode::from(CONFIG_ERROR_STATUS)), "{code:?}");
 }
@@ -230,7 +266,7 @@ fn an_over_long_line_ends_the_run() {
         let rest = String::from_utf8_lossy(&rest);
         assert!(!rest.contains("AGREE"), "{rest}");
     });
-    let code = run(&config(port, "1"), Scripted { hold: false });
+    let code = play(config(port, "1"), Scripted { hold: false });
     server.join().expect("the server's script held");
     assert!(same(code, ExitCode::FAILURE), "{code:?}");
 }

@@ -781,12 +781,20 @@ mod tests {
         assert_eq!(s.sent().last(), Some(&"%TORYO"));
     }
 
+    /// An answer the board cannot play is never written, in both the ways it
+    /// can fail: from an empty square, which cannot even be spelled, and a
+    /// pawn moving two squares, which can be spelled and is illegal.
+    ///
+    /// Sabotage: dropping the `is_legal` guard from `reply` fails the second
+    /// case, with `+7775FU` sent.
     #[test]
     fn an_illegal_answer_is_not_sent_and_resigns() {
-        let mut s = Script::new();
-        s.agree("+");
-        s.answer(play((5, 5), (5, 4)));
-        assert_eq!(s.sent().last(), Some(&"%TORYO"));
+        for (from, to) in [((5, 5), (5, 4)), ((7, 7), (7, 5))] {
+            let mut s = Script::new();
+            s.agree("+");
+            s.answer(play(from, to));
+            assert_eq!(s.sent().last(), Some(&"%TORYO"), "{from:?} to {to:?}");
+        }
     }
 
     #[test]

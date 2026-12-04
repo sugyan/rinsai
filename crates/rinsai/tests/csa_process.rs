@@ -5,8 +5,8 @@
 //! conversion written here rather than the client's own, onto a board this
 //! test keeps.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,6 +53,25 @@ fn usi(game: &Game, token: &str) -> String {
     format!("{}{}{to}{promotes}", char::from(b[1]), rank(b[2]))
 }
 
+/// Waits for one connection, failing the test rather than hanging it when
+/// none comes.
+fn accept(listener: &TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).expect("a listener can poll");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).expect("a stream can block");
+                return stream;
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("the engine never connected: {e}"),
+        }
+    }
+}
+
 /// Waits for the process, failing the test rather than hanging it.
 fn finish(mut child: Child) -> Output {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -71,17 +90,19 @@ fn finish(mut child: Child) -> Output {
 }
 
 /// One game as Black against a server that echoes two moves and resigns.
-/// The clock is a single second with nothing added, so each answer comes
-/// from the engine's first iteration and the test stays short.
+/// The clock is a single second with nothing added, and the margin takes all
+/// of it, so each answer comes from the engine's first iteration and the test
+/// stays short.
 ///
 /// Sabotage: logging the password in the client's `login` fails this on the
-/// stderr assertion.
+/// stderr assertion. Renaming `PASSWORD_ENV` fails it at once on the exit
+/// status, before the join.
 #[test]
 fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("the engine connects");
+        let stream = accept(&listener);
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
@@ -133,6 +154,7 @@ fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
     let child = engine()
         .args(["--csa", "--host", "127.0.0.1", "--port", &port.to_string()])
         .args(["--user", "tester", "--games", "1", "--hash", "16"])
+        .args(["--margin-ms", "1000"])
         .env("RINSAI_CSA_PASSWORD", PASSWORD)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -140,10 +162,10 @@ fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
         .spawn()
         .expect("the engine starts");
     let output = finish(child);
-    let moves = server.join().expect("the server's script held");
     let stderr = String::from_utf8_lossy(&output.stderr);
-
+    // Before the join: an engine that exited without playing says why here.
     assert!(output.status.success(), "{:?}\n{stderr}", output.status);
+    let moves = server.join().expect("the server's script held");
     assert_eq!(moves.len(), 2);
     // CSA mode never speaks on stdout, which belongs to USI.
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
@@ -151,11 +173,25 @@ fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
     assert!(stderr.contains("LOGIN tester ********"), "{stderr}");
 }
 
-/// A mistyped or missing setting is refused before anything connects, with a
-/// status of its own.
+/// A mistyped or missing setting is refused before the client connects: the
+/// port it is given has a listener, and nothing may reach it.
+///
+/// Sabotage: dropping `--hash`'s bounds check fails this on the connection
+/// the client then makes.
 #[test]
 fn a_setting_the_client_cannot_use_exits_with_status_two() {
-    let base = ["--csa", "--host", "127.0.0.1", "--user", "tester"];
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    listener.set_nonblocking(true).expect("a listener can poll");
+    let port = listener.local_addr().unwrap().port().to_string();
+    let base = [
+        "--csa",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port,
+        "--user",
+        "tester",
+    ];
     for (extra, password) in [
         (&["--bogus", "1"][..], Some("pw")),
         (&[][..], None),
@@ -171,6 +207,10 @@ fn a_setting_the_client_cannot_use_exits_with_status_two() {
             command.env("RINSAI_CSA_PASSWORD", password);
         }
         let output = command.output().expect("the engine runs");
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock),
+            "{extra:?} {password:?} connected"
+        );
         assert_eq!(output.status.code(), Some(2), "{extra:?} {password:?}");
     }
 }

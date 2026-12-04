@@ -171,10 +171,15 @@ mod tests {
         Game::from_usi_position(sfen).unwrap()
     }
 
+    /// Six promoted pieces, all of the side to move: their codes name a
+    /// promoted kind on moves that do not promote.
+    const PROMOTED: &str = "sfen 4k4/9/9/9/9/9/2+P+S+N+L3/1+B5+R1/4K4 b - 1";
+
     /// Every legal move of a position survives writing and reading back, and
     /// the text is the shape CSA wants. The matsuri position is drop-heavy, the
     /// 593-move one has promotions and non-promotions from the same squares,
-    /// and the last is the same after a capture, with White to move.
+    /// the next is the same after a capture, with White to move, and the last
+    /// moves pieces that are already promoted.
     #[test]
     fn every_legal_move_round_trips() {
         for position in [
@@ -182,6 +187,7 @@ mod tests {
             "sfen l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1",
             "sfen R8/2K1S1SSk/4B4/9/9/9/9/9/1L1L1L3 b RBGSNLP3g3n17p 1",
             "startpos moves 7g7f 3c3d 8h2b+",
+            PROMOTED,
         ] {
             let game = game(position);
             let board = game.position();
@@ -193,6 +199,40 @@ mod tests {
                 let back = CsaMove::parse(&text).unwrap().to_move(board);
                 assert_eq!(back, Ok(mv), "{position}: {text}");
             }
+        }
+    }
+
+    /// A promoted piece moves under its own code without promoting again, one
+    /// token per promoted kind, which also ties each of the six codes to its
+    /// kind.
+    ///
+    /// Sabotage, each failing this: `to_move` taking the promotion from the
+    /// code alone, `from_move` writing the unpromoted code, and the `NK` and
+    /// `NG` rows of `CODES` swapped. The first two also fail
+    /// `every_legal_move_round_trips`.
+    #[test]
+    fn a_promoted_piece_moves_under_its_own_code() {
+        let game = game(PROMOTED);
+        let board = game.position();
+        for (token, from, to) in [
+            ("+7776TO", (7, 7), (7, 6)),
+            ("+6766NG", (6, 7), (6, 6)),
+            ("+5756NK", (5, 7), (5, 6)),
+            ("+4746NY", (4, 7), (4, 6)),
+            ("+8897UM", (8, 8), (9, 7)),
+            ("+2827RY", (2, 8), (2, 7)),
+        ] {
+            let mv = Move::Normal {
+                from: Square::new(from.0, from.1).unwrap(),
+                to: Square::new(to.0, to.1).unwrap(),
+                promote: false,
+            };
+            assert_eq!(
+                CsaMove::parse(token).unwrap().to_move(board),
+                Ok(mv),
+                "{token}"
+            );
+            assert_eq!(CsaMove::from_move(mv, board).unwrap().to_string(), token);
         }
     }
 
