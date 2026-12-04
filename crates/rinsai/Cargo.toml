@@ -1,6 +1,6 @@
 [package]
 name = "rinsai"
-description = "rinsai — a shogi engine. USI on stdio."
+description = "rinsai — a shogi engine. USI on stdio, or a CSA-protocol client."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -77,7 +77,7 @@ An entry marked with a phase arrives then; everything else exists today.
 |---|---|---|
 | `rinsai-game` | E0 (exists) | a rules layer is a library on its own terms, and this is the one crate here meant to publish |
 | `rinsai-nnue` | E3 | SIMD backends (NEON / AVX2) and PyTorch-parity tests want their own test surface. **Draw the boundary carefully**: the accumulator stack parallels the *search* stack, so `nnue` owns pure inference and the `Accumulator` type, while pushing and popping it stays in the search. |
-| `rinsai-protocol` | E2 | when the CSA client arrives and wants to share the **session layer** with USI: both drive the same `SearchDriver`, `Game` and time management, and both need "one answer per turn, structurally" to hold. **Not** the line-oriented loop, and **not** a codec — the two protocols share no grammar, no move notation (`+7776FU` against `7g7f`) and no state machine. |
+| `rinsai-protocol` | when one is needed | a **session layer** shared by the USI and CSA front ends, should they grow one above the `SearchDriver` and `Game` they already share. **Not** the line-oriented loop, and **not** a codec — the two protocols share no grammar, no move notation (`+7776FU` against `7g7f`) and no state machine. |
 | `rinsai-selfplay` | E3 | data generation drives the search library in-process rather than over USI, so it needs its own binary |
 
 **One binary, not two.** USI on stdio is the default mode — that is what a GUI and [Ayane](https://github.com/yaneurao/Ayane) do: launch the executable and speak USI — and `--csa` selects the floodgate client. Two binaries would each embed the network and duplicate the time-management and search-driver glue.
@@ -152,7 +152,7 @@ issue, and does not hold E1 open.
 
 ### E2 — real-world infrastructure: resident on floodgate (size M)
 
-- **Two stages**: short term, run a GPL bridge as a separate process to get onto floodgate immediately and start the rating series; medium term, an own Rust CSA client (also needed for WCSC). The `csa` crate is MIT and reusable as a record parser; integration-test against a locally hosted shogi-server. ⚠️ **The short-term stage is not sequenced after E1**: it starts as soon as step 5's wire margin exists and runs beside E1's queue — the rating series is calendar-bound, and every week it starts earlier is a week of baseline the later generations are compared against.
+- **The floodgate client is the engine's own `--csa` mode**, which WCSC needs as well. ⚠️ **It is not sequenced after E1**: it runs beside E1's queue — the rating series is calendar-bound, and every week it starts earlier is a week of baseline the later generations are compared against.
 - **Declaration (入玉宣言, the 27-point rule)** implemented engine-side from shunsai's existing bitboard accessors — `bestmove win` / `%KACHI`. No shunsai API addition.
 - Lazy SMP with a shared TT (`Position` is cloned once per thread at startup, so there is no allocation problem), ponder, and real time management (floodgate uses Fischer; confirm WCSC's rules for the year). ⚠️ **`go ponder movetime n` starts its deadline at search start rather than at `ponderhit`** — harmless while the driver holds the answer back, and this is the step that fixes it.
 - Operations: a small resident cloud VM — **aarch64 keeps the NEON path live, and a Mac is unusable here because sleep and NAT corrupt the rating series** — version encoded in the account name so ratings become generation-comparison data, systemd with auto-reconnect, a game-record archive, a rating dashboard.
