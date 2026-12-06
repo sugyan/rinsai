@@ -806,7 +806,7 @@ mod tests {
     /// * first hidden layer: `8128 + 640 >> 6` clips to 127,
     ///   `3200 - 8128 + 6400 >> 6` is 23, and `-8128 >> 6` clips to 0;
     /// * second: `8128 + 1472 >> 6` clips to 127, and `2921 - 960 >> 6` is 30,
-    ///   where rounding to nearest would give 31;
+    ///   where rounding to nearest, or half a unit more of bias, would give 31;
     /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
@@ -827,14 +827,17 @@ mod tests {
         ];
         raw.h1_weights = h1.to_vec();
         raw.h2_bias = vec![0, -960];
-        assert!((2921 + raw.h2_bias[1]) % 64 >= 32);
         raw.h2_weights = vec![64, 64, 100, 0, 127, 50];
         raw.out_bias = -300;
         raw.out_weights = vec![1, -2];
         raw.scale = (100, 64);
         let network = raw.load();
         let lone_kings = position("sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1");
-        assert_eq!(evaluate(&network, &lone_kings), -364);
+        let score = evaluate(&network, &lone_kings);
+        assert_eq!(score, -364);
+
+        raw.h2_bias[1] += 1 << (WEIGHT_SHIFT - 1);
+        assert_ne!(evaluate(&raw.load(), &lone_kings), score);
     }
 
     /// The output reads every output of a second hidden layer wider than the

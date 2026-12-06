@@ -229,14 +229,25 @@ mod tests {
         accumulator.update(&Raw::zero(2, 1, 1).load(), Color::White, &[], &[0]);
     }
 
-    /// An input past `INPUT_DIM` panics, saying so, even one whose column
-    /// offset overflows to 0.
+    /// The first input past `INPUT_DIM` panics, saying so.
     ///
-    /// Sabotage: drop the check and this fails. Write it as a `debug_assert!`
-    /// and this passes in debug and fails in release.
+    /// Sabotage: check with `<=`, or drop the check, and this fails.
     #[test]
     #[should_panic(expected = "is past INPUT_DIM")]
-    fn an_input_past_input_dim_panics() {
+    fn the_first_input_past_input_dim_panics() {
+        let network = Raw::zero(2, 1, 1).load();
+        let mut accumulator = Accumulator::new(&network);
+        accumulator.refresh(&network, Color::Black, [INPUT_DIM]);
+    }
+
+    /// An input whose column offset overflows to 0 panics, saying so.
+    ///
+    /// Sabotage: drop the check, or check the column's offset in its place,
+    /// and this fails. Write the check as a `debug_assert!` and this passes in
+    /// debug and fails in release.
+    #[test]
+    #[should_panic(expected = "is past INPUT_DIM")]
+    fn an_input_whose_column_offset_overflows_panics() {
         let network = Raw::zero(2, 1, 1).load();
         let mut accumulator = Accumulator::new(&network);
         accumulator.refresh(&network, Color::Black, [usize::MAX / 2 + 1]);
