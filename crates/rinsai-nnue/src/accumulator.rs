@@ -116,6 +116,8 @@ impl Accumulator {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{self, AssertUnwindSafe};
+
     use shogi_core::{Piece, PieceKind, Square};
 
     use super::*;
@@ -229,31 +231,51 @@ mod tests {
         accumulator.update(&Raw::zero(2, 1, 1).load(), Color::White, &[], &[0]);
     }
 
-    /// A refresh with the first input past `INPUT_DIM` panics, saying so.
+    /// Every read of a column panics on an input past `INPUT_DIM`, saying so:
+    /// a refresh's, and an update's of what it takes off and of what it puts
+    /// on, each at `INPUT_DIM` and at an input whose column offset overflows
+    /// to 0.
     ///
-    /// Sabotage: check with `<=`, drop the check, or check inputs in `update`
-    /// alone, and this fails.
+    /// Sabotage: drop the check, check with `<=`, check the column's offset in
+    /// its place, move the check into `refresh` or `update` alone, or have any
+    /// one of the three loops read its columns unchecked, or checked with `<=`
+    /// or by the column's offset, and this fails. Write the check as a
+    /// `debug_assert!` and this passes in debug and fails in release.
     #[test]
-    #[should_panic(expected = "is past INPUT_DIM")]
-    fn a_refresh_with_the_first_input_past_input_dim_panics() {
+    fn every_read_of_an_input_past_input_dim_panics() {
+        type Read<'a> = (&'a str, &'a dyn Fn(&mut Accumulator));
         let network = Raw::zero(2, 1, 1).load();
-        let mut accumulator = Accumulator::new(&network);
-        accumulator.refresh(&network, Color::Black, [INPUT_DIM]);
-    }
-
-    /// An update with an input whose column offset overflows to 0 panics,
-    /// saying so.
-    ///
-    /// Sabotage: drop the check, check the column's offset in its place, check
-    /// inputs in `refresh` alone, or have `update` read its columns unchecked,
-    /// and this fails. Write the check as a `debug_assert!` and this passes in
-    /// debug and fails in release.
-    #[test]
-    #[should_panic(expected = "is past INPUT_DIM")]
-    fn an_update_with_an_input_whose_column_offset_overflows_panics() {
-        let network = Raw::zero(2, 1, 1).load();
-        let mut accumulator = Accumulator::new(&network);
-        accumulator.update(&network, Color::Black, &[], &[usize::MAX / 2 + 1]);
+        let overflowing = usize::MAX / 2 + 1;
+        assert_eq!(overflowing.wrapping_mul(network.l1()), 0);
+        for input in [INPUT_DIM, overflowing] {
+            let reads: [Read<'_>; 3] = [
+                ("a refresh", &|accumulator| {
+                    accumulator.refresh(&network, Color::Black, [input]);
+                }),
+                ("an update's removal", &|accumulator| {
+                    accumulator.update(&network, Color::Black, &[input], &[]);
+                }),
+                ("an update's addition", &|accumulator| {
+                    accumulator.update(&network, Color::Black, &[], &[input]);
+                }),
+            ];
+            for (read, run) in reads {
+                let mut accumulator = Accumulator::new(&network);
+                let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| run(&mut accumulator)))
+                else {
+                    panic!("{read} of input {input} did not panic");
+                };
+                let message = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("");
+                assert!(
+                    message.contains("is past INPUT_DIM"),
+                    "{read} of input {input} panicked with {message:?}"
+                );
+            }
+        }
     }
 
     /// Copying an accumulator into one of the same network reuses that one's
