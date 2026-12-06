@@ -161,7 +161,7 @@ issue, and does not hold E1 open.
 
 ### E3 — NNUE, first generation (size L — the biggest single step)
 
-- **The pipeline lands end-to-end as one batch, trusted on the deterministic checks in the verification line below before any strength claim** — until the loop closes, no component of it can be evaluated at all. Strength enters once, at the end: generation 0 over the material evaluation is a single large-margin SPRT.
+- **The pipeline lands component by component, trusted on the deterministic checks in the verification line below before any strength claim** — until the loop closes, no component of it can be evaluated at all. Strength enters once, at the end: generation 0 over the material evaluation is a single large-margin SPRT.
 - **Start at `halfkp_256x2-32-32`.** HalfKP — the own king's square crossed with every non-king piece's placement, in `rinsai-nnue`'s own numbering — per perspective, ×2 perspectives → 256×2 → 32 → 32 → 1. Larger networks do not pay at first-generation data quality; iteration speed is what matters.
 - **Dirty pieces are computed engine-side** from `piece_at` reads before `do_move`, leaving shunsai untouched. A `DirtyPieces`-returning API is considered *with measurement* only if it shows up in a profile. The accumulator stack parallels the search stack; refresh on own-king moves.
 - int16/int8 quantization with both SIMD backends (NEON for the development machine and aarch64 VMs, AVX2/VNNI for x86 production).
