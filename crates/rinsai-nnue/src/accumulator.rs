@@ -7,8 +7,7 @@ use crate::network::Network;
 /// The feature transformer's output for both sides' views of one position: in
 /// each, the bias plus the column of every active input.
 ///
-/// ⚠️ Every input of a side's view is numbered from that side's king square,
-/// so that king's move changes them all: refresh its half.
+/// ⚠️ When a side's king moves, refresh that side's half.
 ///
 /// ⚠️ Valid only with the network that refreshed it. Another network of the
 /// same width reads and updates it without a word.
@@ -166,9 +165,8 @@ mod tests {
     /// At the bound, where a full set sums to exactly `i16::MAX`, a pawn's move
     /// updates without overflowing.
     ///
-    /// ⚠️ **It fails only in debug**, where an `i16` overflow panics.
-    ///
-    /// Sabotage: add before removing and this overflows.
+    /// Sabotage: add before removing and this fails in debug, on an `i16`
+    /// overflow, and passes in release.
     #[test]
     fn an_update_at_the_bound_takes_off_before_it_puts_on() {
         let mut raw = Raw::zero(1, 1, 1);
@@ -234,7 +232,8 @@ mod tests {
     /// An input past `INPUT_DIM` panics, saying so, even one whose column
     /// offset overflows to 0.
     ///
-    /// Sabotage: drop the check and this fails.
+    /// Sabotage: drop the check and this fails. Write it as a `debug_assert!`
+    /// and this passes in debug and fails in release.
     #[test]
     #[should_panic(expected = "is past INPUT_DIM")]
     fn an_input_past_input_dim_panics() {

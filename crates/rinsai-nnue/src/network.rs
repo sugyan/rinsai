@@ -67,7 +67,6 @@ pub struct Network {
 }
 
 impl fmt::Debug for Network {
-    /// The shape only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Network")
             .field("l1", &self.l1)
@@ -89,8 +88,8 @@ impl Network {
 
     /// `feature`'s column of the feature transformer.
     ///
-    /// ⚠️ Checked against [`INPUT_DIM`] before the multiply, which a release
-    /// build can wrap onto another input's column.
+    /// ⚠️ Checked against [`INPUT_DIM`] in every build, before the multiply,
+    /// which a release build can wrap onto another input's column.
     pub(crate) fn ft_column(&self, feature: usize) -> &[i16] {
         assert!(feature < INPUT_DIM, "input {feature} is past INPUT_DIM");
         &self.ft_weights[feature * self.l1..][..self.l1]
@@ -429,57 +428,74 @@ mod tests {
     }
 
     /// A file written by hand, in the order and widths of this module's table,
-    /// loads into the fields it was written for.
+    /// loads into the fields it was written for, and with its version or its
+    /// feature set one past this build's, it is refused for that field.
     ///
-    /// Sabotage: in the loader and in `Raw::encode` alike, read the scale's
-    /// terms the wrong way round, `l3` before `l2`, the feature transformer's
-    /// columns before its bias, the output's weights before its bias, or `i16`
-    /// big-endian — and this fails while every other test passes.
+    /// Sabotage: in the loader and in `Raw::encode` alike, read the feature set
+    /// before the version, the scale's terms the wrong way round, `l3` before
+    /// `l2`, the feature transformer's columns before its bias or its block
+    /// transposed, the output's weights before its bias, or `i16` big-endian,
+    /// and this fails.
     #[test]
     fn a_file_written_to_the_table_loads_field_by_field() {
         let mut file = MAGIC.to_vec();
         let inputs = u32::try_from(INPUT_DIM).expect("fits");
-        for word in [VERSION, HALFKP, inputs, 1, 2, 3] {
+        for word in [VERSION, HALFKP, inputs, 2, 3, 4] {
             file.extend(word.to_le_bytes());
         }
         for term in [5_i32, 7] {
             file.extend(term.to_le_bytes());
         }
-        let mut columns = vec![0_i16; INPUT_DIM];
-        columns[0] = 300;
-        columns[INPUT_DIM - 1] = -2;
-        for value in [-3].into_iter().chain(columns) {
+        let mut columns = vec![[0_i16; 2]; INPUT_DIM];
+        columns[0] = [300, 7];
+        columns[INPUT_DIM - 1] = [-2, 9];
+        for value in [-3, 4].into_iter().chain(columns.into_iter().flatten()) {
             file.extend(value.to_le_bytes());
         }
-        for bias in [10_i32, -20] {
+        for bias in [10_i32, -20, 30] {
             file.extend(bias.to_le_bytes());
         }
-        for weight in [1_i8, -2, 3, -4] {
+        for weight in [1_i8, -2, 3, -4, 5, -6, 7, -8, 9, -10, 11, -12] {
             file.extend(weight.to_le_bytes());
         }
-        for bias in [30_i32, -40, 50] {
+        for bias in [40_i32, -50, 60, -70] {
             file.extend(bias.to_le_bytes());
         }
-        for weight in [5_i8, -6, 7, -8, 9, -10] {
+        for weight in [13_i8, -14, 15, -16, 17, -18, 19, -20, 21, -22, 23, -24] {
             file.extend(weight.to_le_bytes());
         }
-        file.extend((-60_i32).to_le_bytes());
-        for weight in [11_i8, -12, 13] {
+        file.extend((-80_i32).to_le_bytes());
+        for weight in [25_i8, -26, 27, -28] {
             file.extend(weight.to_le_bytes());
         }
 
         let network = load_network(&file).expect("within every bound");
-        assert_eq!((network.l1, network.l2, network.l3), (1, 2, 3));
+        assert_eq!((network.l1, network.l2, network.l3), (2, 3, 4));
         assert_eq!(network.scale, (5, 7));
-        assert_eq!(*network.ft_bias, [-3]);
-        assert_eq!(network.ft_column(0), [300]);
-        assert_eq!(network.ft_column(INPUT_DIM - 1), [-2]);
-        assert_eq!(*network.h1_bias, [10, -20]);
-        assert_eq!(*network.h1_weights, [1, -2, 3, -4]);
-        assert_eq!(*network.h2_bias, [30, -40, 50]);
-        assert_eq!(*network.h2_weights, [5, -6, 7, -8, 9, -10]);
-        assert_eq!(network.out_bias, -60);
-        assert_eq!(*network.out_weights, [11, -12, 13]);
+        assert_eq!(*network.ft_bias, [-3, 4]);
+        assert_eq!(network.ft_column(0), [300, 7]);
+        assert_eq!(network.ft_column(INPUT_DIM - 1), [-2, 9]);
+        assert_eq!(*network.h1_bias, [10, -20, 30]);
+        assert_eq!(
+            *network.h1_weights,
+            [1, -2, 3, -4, 5, -6, 7, -8, 9, -10, 11, -12]
+        );
+        assert_eq!(*network.h2_bias, [40, -50, 60, -70]);
+        assert_eq!(
+            *network.h2_weights,
+            [13, -14, 15, -16, 17, -18, 19, -20, 21, -22, 23, -24]
+        );
+        assert_eq!(network.out_bias, -80);
+        assert_eq!(*network.out_weights, [25, -26, 27, -28]);
+
+        for (at, word, error) in [
+            (8, VERSION + 1, LoadError::Version(VERSION + 1)),
+            (12, HALFKP + 1, LoadError::FeatureSet(HALFKP + 1)),
+        ] {
+            let mut wrong = file.clone();
+            wrong[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            assert_eq!(load_network(&wrong).err(), Some(error));
+        }
     }
 
     /// A file is refused, with what was wrong, for a wrong magic; a version,
@@ -789,7 +805,8 @@ mod tests {
     ///
     /// * first hidden layer: `8128 + 640 >> 6` clips to 127,
     ///   `3200 - 8128 + 6400 >> 6` is 23, and `-8128 >> 6` clips to 0;
-    /// * second: `8128 + 1472 >> 6` clips to 127, and `2921 - 960 >> 6` is 30;
+    /// * second: `8128 + 1472 >> 6` clips to 127, and `2921 - 960 >> 6` is 30,
+    ///   where rounding to nearest would give 31;
     /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
@@ -810,6 +827,7 @@ mod tests {
         ];
         raw.h1_weights = h1.to_vec();
         raw.h2_bias = vec![0, -960];
+        assert!((2921 + raw.h2_bias[1]) % 64 >= 32);
         raw.h2_weights = vec![64, 64, 100, 0, 127, 50];
         raw.out_bias = -300;
         raw.out_weights = vec![1, -2];
