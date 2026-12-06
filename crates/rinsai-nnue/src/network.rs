@@ -300,15 +300,13 @@ impl<'a> Reader<'a> {
     }
 
     fn i16s(&mut self, n: usize) -> Result<Box<[i16]>, LoadError> {
-        let bytes = self.take(2 * n)?.chunks_exact(2);
-        Ok(bytes.map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+        let (bytes, _) = self.take(2 * n)?.as_chunks();
+        Ok(bytes.iter().map(|&b| i16::from_le_bytes(b)).collect())
     }
 
     fn i32s(&mut self, n: usize) -> Result<Box<[i32]>, LoadError> {
-        let bytes = self.take(4 * n)?.chunks_exact(4);
-        Ok(bytes
-            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect())
+        let (bytes, _) = self.take(4 * n)?.as_chunks();
+        Ok(bytes.iter().map(|&b| i32::from_le_bytes(b)).collect())
     }
 }
 
