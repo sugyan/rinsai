@@ -11,7 +11,6 @@ use crate::{Accumulator, Network, load_network};
 pub(crate) const MATSURI: &str =
     "sfen l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1";
 
-/// The 593-legal-move position.
 pub(crate) const MAX_MOVES: &str = "sfen R8/2K1S1SSk/4B4/9/9/9/9/9/1L1L1L3 b RBGSNLP3g3n17p 1";
 
 pub(crate) fn position(sfen: &str) -> PartialPosition {

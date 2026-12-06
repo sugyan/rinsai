@@ -46,8 +46,13 @@ jobs:
       # built separately, whose search has been eliminated behind the first of
       # them; nothing in CI builds that. A green check is not a supported
       # target and must not be reported as one.
-      - name: rinsai-search and rinsai-nnue compile for wasm32
-        run: cargo check -p rinsai-search -p rinsai-nnue --lib --locked --target wasm32-unknown-unknown
+      #
+      # ⚠️ One crate per check: checked together, their dependencies' features
+      # unify, so one can compile only on features the other enables.
+      - name: rinsai-search compiles for wasm32
+        run: cargo check -p rinsai-search --lib --locked --target wasm32-unknown-unknown
+      - name: rinsai-nnue compiles for wasm32
+        run: cargo check -p rinsai-nnue --lib --locked --target wasm32-unknown-unknown
 
       # Doc comments link into each other and into the design record. A link
       # that no longer resolves — a renamed item, a moved module — is quiet

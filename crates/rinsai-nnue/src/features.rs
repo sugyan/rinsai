@@ -117,7 +117,7 @@ pub fn board_index(
 ///
 /// ⚠️ A hand holding n of a kind has ordinals 1 to n active. So a capture
 /// turns on ordinal `count + 1`, and a drop turns off ordinal `count`, where
-/// `count` is read before the move.
+/// `count` is what the hand held of the unpromoted kind before the move.
 pub fn hand_index(
     perspective: Color,
     king: Square,
@@ -278,9 +278,9 @@ mod tests {
     /// The four promoted minor pieces take a gold's input, every other kind
     /// keeps its own, and a king has none.
     ///
-    /// Sabotage: read a promoted silver as a silver and this fails while the
-    /// numbering test, which places one piece per board kind, passes; fold a
-    /// promoted bishop into gold and both fail.
+    /// Sabotage: read a promoted silver as a silver, which the numbering tests
+    /// pass; fold a promoted bishop into gold; or give a dragon no input — and
+    /// this fails.
     #[test]
     fn only_the_promoted_minor_pieces_share_a_golds_inputs() {
         let king = Square::SQ_5I;
@@ -295,7 +295,10 @@ mod tests {
                 | PieceKind::ProLance
                 | PieceKind::ProKnight
                 | PieceKind::ProSilver => assert_eq!(index(kind), Some(gold), "{kind:?}"),
-                _ => assert!(own.insert(index(kind)), "{kind:?} shares an input"),
+                _ => assert!(
+                    own.insert(index(kind).expect("not a king")),
+                    "{kind:?} shares an input"
+                ),
             }
         }
         assert_eq!(own.len(), BOARD_KINDS);

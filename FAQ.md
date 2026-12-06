@@ -279,12 +279,6 @@ which the workspace denies. `Vec<Move>` per ply — one malloc/free per node. A
 ply-indexed array in the search stack, where E3's accumulator stack goes — it
 leaves the move list borrowed while recursing on `&mut stack`.
 
-### What does allocating the transposition table cost?
-
-⚠️ About as much as a whole E0-depth search: 6–21 ms for 256 MiB against
-13–20 ms for a depth-6 search from the initial position. A future change
-that moved it onto the `go` path would look free.
-
 ### Why does `score.rs` have surfaces with no caller?
 
 It is the named-caller rule's exception among the crates that do not publish: a

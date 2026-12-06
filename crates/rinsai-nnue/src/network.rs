@@ -67,7 +67,7 @@ pub struct Network {
 }
 
 impl fmt::Debug for Network {
-    /// The shape only: the weights run to tens of megabytes.
+    /// The shape only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Network")
             .field("l1", &self.l1)
@@ -88,7 +88,11 @@ impl Network {
     }
 
     /// `feature`'s column of the feature transformer.
+    ///
+    /// ⚠️ Checked against [`INPUT_DIM`] before the multiply, which a release
+    /// build can wrap onto another input's column.
     pub(crate) fn ft_column(&self, feature: usize) -> &[i16] {
+        assert!(feature < INPUT_DIM, "input {feature} is past INPUT_DIM");
         &self.ft_weights[feature * self.l1..][..self.l1]
     }
 
@@ -114,8 +118,6 @@ impl Network {
         to_centipawns(self.out_bias + dot(&self.out_weights, second), self.scale)
     }
 
-    /// Refuses a network unless the magnitudes of its biases and weights keep
-    /// every sum within its type, on any position within one shogi set.
     fn check_bounds(&self) -> Result<(), LoadError> {
         let mut widest = vec![0; self.l1];
         for column in self.ft_weights.chunks_exact(self.l1) {
@@ -196,8 +198,8 @@ fn to_centipawns(raw: i32, (numerator, denominator): (i32, i32)) -> i32 {
 }
 
 /// Reads a network file, refusing a format, feature set or shape this crate
-/// does not know, a length that does not match the shape, and a network whose
-/// biases and weights, in magnitude, do not keep every sum within its type.
+/// does not know, a length that does not match the shape, and a network past
+/// one of the bounds [`LoadError`] states.
 pub fn load_network(bytes: &[u8]) -> Result<Network, LoadError> {
     let mut input = Reader(bytes);
     if input.take(MAGIC.len())? != MAGIC {
@@ -424,6 +426,60 @@ mod tests {
         assert_eq!(*network.out_weights, *raw.out_weights);
         let last = INPUT_DIM - 1;
         assert_eq!(network.ft_column(last), &raw.ft_weights[2 * last..]);
+    }
+
+    /// A file written by hand, in the order and widths of this module's table,
+    /// loads into the fields it was written for.
+    ///
+    /// Sabotage: in the loader and in `Raw::encode` alike, read the scale's
+    /// terms the wrong way round, `l3` before `l2`, the feature transformer's
+    /// columns before its bias, the output's weights before its bias, or `i16`
+    /// big-endian — and this fails while every other test passes.
+    #[test]
+    fn a_file_written_to_the_table_loads_field_by_field() {
+        let mut file = MAGIC.to_vec();
+        let inputs = u32::try_from(INPUT_DIM).expect("fits");
+        for word in [VERSION, HALFKP, inputs, 1, 2, 3] {
+            file.extend(word.to_le_bytes());
+        }
+        for term in [5_i32, 7] {
+            file.extend(term.to_le_bytes());
+        }
+        let mut columns = vec![0_i16; INPUT_DIM];
+        columns[0] = 300;
+        columns[INPUT_DIM - 1] = -2;
+        for value in [-3].into_iter().chain(columns) {
+            file.extend(value.to_le_bytes());
+        }
+        for bias in [10_i32, -20] {
+            file.extend(bias.to_le_bytes());
+        }
+        for weight in [1_i8, -2, 3, -4] {
+            file.extend(weight.to_le_bytes());
+        }
+        for bias in [30_i32, -40, 50] {
+            file.extend(bias.to_le_bytes());
+        }
+        for weight in [5_i8, -6, 7, -8, 9, -10] {
+            file.extend(weight.to_le_bytes());
+        }
+        file.extend((-60_i32).to_le_bytes());
+        for weight in [11_i8, -12, 13] {
+            file.extend(weight.to_le_bytes());
+        }
+
+        let network = load_network(&file).expect("within every bound");
+        assert_eq!((network.l1, network.l2, network.l3), (1, 2, 3));
+        assert_eq!(network.scale, (5, 7));
+        assert_eq!(*network.ft_bias, [-3]);
+        assert_eq!(network.ft_column(0), [300]);
+        assert_eq!(network.ft_column(INPUT_DIM - 1), [-2]);
+        assert_eq!(*network.h1_bias, [10, -20]);
+        assert_eq!(*network.h1_weights, [1, -2, 3, -4]);
+        assert_eq!(*network.h2_bias, [30, -40, 50]);
+        assert_eq!(*network.h2_weights, [5, -6, 7, -8, 9, -10]);
+        assert_eq!(network.out_bias, -60);
+        assert_eq!(*network.out_weights, [11, -12, 13]);
     }
 
     /// A file is refused, with what was wrong, for a wrong magic; a version,
@@ -706,8 +762,7 @@ mod tests {
     /// one input, Black's view of a black pawn, has a nonzero column.
     ///
     /// Sabotage: swap the halves, or read the side to move's twice, and this
-    /// fails. The mirror test passes the swap: it swaps that test's two sides,
-    /// and they stay equal.
+    /// fails; the mirror test passes the swap.
     #[test]
     fn the_side_to_move_is_read_first() {
         let pawn = board_index(
@@ -734,13 +789,14 @@ mod tests {
     ///
     /// * first hidden layer: `8128 + 640 >> 6` clips to 127,
     ///   `3200 - 8128 + 6400 >> 6` is 23, and `-8128 >> 6` clips to 0;
-    /// * second: `8128 + 1472 >> 6` clips to 127, and `2921 - 1000 >> 6` is 30;
+    /// * second: `8128 + 1472 >> 6` clips to 127, and `2921 - 960 >> 6` is 30;
     /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
     /// Sabotage: read the hidden layers' rows as columns, drop either end of
     /// either clip, lower the hidden layers' ceiling by one, shift by 5 or by
-    /// 7, drop the output bias, or round the output down, and this fails.
+    /// 7, round the hidden layers' shift to nearest, drop the output bias, or
+    /// round the output down, and this fails.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);
@@ -753,7 +809,7 @@ mod tests {
             -64, 0, 64, 0, 0, 0,
         ];
         raw.h1_weights = h1.to_vec();
-        raw.h2_bias = vec![0, -1000];
+        raw.h2_bias = vec![0, -960];
         raw.h2_weights = vec![64, 64, 100, 0, 127, 50];
         raw.out_bias = -300;
         raw.out_weights = vec![1, -2];
@@ -761,6 +817,23 @@ mod tests {
         let network = raw.load();
         let lone_kings = position("sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1");
         assert_eq!(evaluate(&network, &lone_kings), -364);
+    }
+
+    /// The output reads every output of a second hidden layer wider than the
+    /// first.
+    ///
+    /// Sabotage: size the second hidden layer's buffer by the first's width
+    /// and this fails.
+    #[test]
+    fn the_output_reads_all_of_a_wider_second_layer() {
+        let mut raw = Raw::zero(1, 1, 2);
+        raw.h2_bias.fill(i32::from(ACTIVATION_MAX) << WEIGHT_SHIFT);
+        raw.out_weights.fill(1);
+        let lone_kings = position("sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1");
+        assert_eq!(
+            evaluate(&raw.load(), &lone_kings),
+            2 * i32::from(ACTIVATION_MAX)
+        );
     }
 
     /// Converting to centipawns favours neither sign.

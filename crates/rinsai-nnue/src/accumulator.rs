@@ -7,10 +7,11 @@ use crate::network::Network;
 /// The feature transformer's output for both sides' views of one position: in
 /// each, the bias plus the column of every active input.
 ///
-/// A value, not a view into anything: a search keeps one per ply and derives
-/// each from its parent's, with [`clone_from`](Clone::clone_from) and then
-/// [`update`](Self::update), refreshing a side's half when that side's king
-/// moves.
+/// ⚠️ Every input of a side's view is numbered from that side's king square,
+/// so that king's move changes them all: refresh its half.
+///
+/// ⚠️ Valid only with the network that refreshed it. Another network of the
+/// same width reads and updates it without a word.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Accumulator {
     /// Black's half, then White's.
@@ -165,6 +166,8 @@ mod tests {
     /// At the bound, where a full set sums to exactly `i16::MAX`, a pawn's move
     /// updates without overflowing.
     ///
+    /// ⚠️ **It fails only in debug**, where an `i16` overflow panics.
+    ///
     /// Sabotage: add before removing and this overflows.
     #[test]
     fn an_update_at_the_bound_takes_off_before_it_puts_on() {
@@ -205,15 +208,39 @@ mod tests {
             .evaluate(&accumulator, Color::Black);
     }
 
-    /// An accumulator written with a network of another width panics.
+    /// An accumulator refreshed with a network of another width panics.
     ///
     /// Sabotage: check the width only when reading, or only that the
     /// accumulator is no wider than the network, and this fails.
     #[test]
     #[should_panic(expected = "an accumulator shaped for another network")]
-    fn an_accumulator_is_written_only_with_a_network_of_its_width() {
+    fn an_accumulator_is_refreshed_only_with_a_network_of_its_width() {
         let mut accumulator = Accumulator::new(&Raw::zero(2, 1, 1).load());
         accumulator.refresh(&Raw::zero(4, 1, 1).load(), Color::Black, []);
+    }
+
+    /// An accumulator updated with a network of another width panics.
+    ///
+    /// Sabotage: have `update` slice its half without checking the width, or
+    /// check only that the accumulator is no narrower than the network, and
+    /// this fails.
+    #[test]
+    #[should_panic(expected = "an accumulator shaped for another network")]
+    fn an_accumulator_is_updated_only_with_a_network_of_its_width() {
+        let mut accumulator = Accumulator::new(&Raw::zero(4, 1, 1).load());
+        accumulator.update(&Raw::zero(2, 1, 1).load(), Color::White, &[], &[0]);
+    }
+
+    /// An input past `INPUT_DIM` panics, saying so, even one whose column
+    /// offset overflows to 0.
+    ///
+    /// Sabotage: drop the check and this fails.
+    #[test]
+    #[should_panic(expected = "is past INPUT_DIM")]
+    fn an_input_past_input_dim_panics() {
+        let network = Raw::zero(2, 1, 1).load();
+        let mut accumulator = Accumulator::new(&network);
+        accumulator.refresh(&network, Color::Black, [usize::MAX / 2 + 1]);
     }
 
     /// Copying an accumulator into one of the same network reuses that one's
