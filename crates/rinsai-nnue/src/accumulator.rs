@@ -229,28 +229,31 @@ mod tests {
         accumulator.update(&Raw::zero(2, 1, 1).load(), Color::White, &[], &[0]);
     }
 
-    /// The first input past `INPUT_DIM` panics, saying so.
+    /// A refresh with the first input past `INPUT_DIM` panics, saying so.
     ///
-    /// Sabotage: check with `<=`, or drop the check, and this fails.
+    /// Sabotage: check with `<=`, drop the check, or check inputs in `update`
+    /// alone, and this fails.
     #[test]
     #[should_panic(expected = "is past INPUT_DIM")]
-    fn the_first_input_past_input_dim_panics() {
+    fn a_refresh_with_the_first_input_past_input_dim_panics() {
         let network = Raw::zero(2, 1, 1).load();
         let mut accumulator = Accumulator::new(&network);
         accumulator.refresh(&network, Color::Black, [INPUT_DIM]);
     }
 
-    /// An input whose column offset overflows to 0 panics, saying so.
+    /// An update with an input whose column offset overflows to 0 panics,
+    /// saying so.
     ///
-    /// Sabotage: drop the check, or check the column's offset in its place,
+    /// Sabotage: drop the check, check the column's offset in its place, check
+    /// inputs in `refresh` alone, or have `update` read its columns unchecked,
     /// and this fails. Write the check as a `debug_assert!` and this passes in
     /// debug and fails in release.
     #[test]
     #[should_panic(expected = "is past INPUT_DIM")]
-    fn an_input_whose_column_offset_overflows_panics() {
+    fn an_update_with_an_input_whose_column_offset_overflows_panics() {
         let network = Raw::zero(2, 1, 1).load();
         let mut accumulator = Accumulator::new(&network);
-        accumulator.refresh(&network, Color::Black, [usize::MAX / 2 + 1]);
+        accumulator.update(&network, Color::Black, &[], &[usize::MAX / 2 + 1]);
     }
 
     /// Copying an accumulator into one of the same network reuses that one's

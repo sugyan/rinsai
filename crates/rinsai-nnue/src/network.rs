@@ -810,10 +810,10 @@ mod tests {
     /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
-    /// Sabotage: read the hidden layers' rows as columns, drop either end of
-    /// either clip, lower the hidden layers' ceiling by one, shift by 5 or by
-    /// 7, round the hidden layers' shift to nearest, drop the output bias, or
-    /// round the output down, and this fails.
+    /// Sabotage: read the hidden layers' rows as columns, lower the hidden
+    /// layers' ceiling by one, shift by 5 or by 7, round the hidden layers'
+    /// shift to nearest, drop the output bias, or round the output down, and
+    /// this fails.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);
@@ -838,6 +838,29 @@ mod tests {
 
         raw.h2_bias[1] += 1 << (WEIGHT_SHIFT - 1);
         assert_ne!(evaluate(&raw.load(), &lone_kings), score);
+    }
+
+    /// Each clip keeps 0 and `ACTIVATION_MAX` and cuts one past either: the
+    /// accumulator's, and a hidden layer's after its shift.
+    ///
+    /// Sabotage: drop either end of either clip, or lower the hidden layers'
+    /// ceiling by one, and this fails.
+    #[test]
+    fn each_clip_cuts_at_both_ends() {
+        let max = ACTIVATION_MAX;
+        let mut clipped = [0; 4];
+        clip(&mut clipped, &[-1, 0, i16::from(max), i16::from(max) + 1]);
+        assert_eq!(clipped, [0, 0, max, max]);
+
+        let sums = [-1, 0, i32::from(max), i32::from(max) + 1];
+        let mut outputs = [0; 4];
+        layer(
+            &mut outputs,
+            &sums.map(|sum| sum << WEIGHT_SHIFT),
+            &[0; 4],
+            &[0],
+        );
+        assert_eq!(outputs, [0, 0, max, max]);
     }
 
     /// The output reads every output of a second hidden layer wider than the
