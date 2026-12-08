@@ -21,6 +21,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rinsai-nnue"
+version = "0.1.0"
+dependencies = [
+ "shogi_core",
+ "shogi_usi_parser",
+]
+
+[[package]]
 name = "rinsai-search"
 version = "0.1.0"
 dependencies = [
