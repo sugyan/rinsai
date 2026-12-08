@@ -880,12 +880,11 @@ impl<C: Clock> NegamaxSearcher<C> {
             {
                 self.path.pop();
                 board.undo_move(mv, undo);
-                // What the move is taken to score at most — exact at depth 1,
-                // the margin's assumption at depth 2 — which keeps a node that
-                // had moves from returning `-INFINITE`. ⚠️ At depth 2 the table
-                // files it as an upper bound all the same, and a margin that
-                // was too small makes that bound too low: the pessimistic
-                // direction, as a reduced fail-low errs.
+                // What the move is taken to score at most, which keeps a node
+                // that had moves from returning `-INFINITE`. ⚠️ The table files
+                // it as an upper bound all the same, and a margin that was too
+                // small makes that bound too low: the pessimistic direction, as
+                // a reduced fail-low errs.
                 best = best.max(bound);
                 continue;
             }
@@ -3685,8 +3684,8 @@ mod tests {
     }
 
     /// Every evaluation a search makes with a network reads the accumulator
-    /// its board refreshes to, including at nodes a pass reached and in
-    /// quiescence, which the counts assert were evaluated at.
+    /// its board refreshes to, including at nodes a pass reached, in check
+    /// and in quiescence, which the counts assert were evaluated at.
     #[test]
     fn every_evaluation_reads_the_accumulator_its_board_refreshes_to() {
         let raw = Raw::random(&mut Rng::new(3), 8, 4, 4);
@@ -3699,6 +3698,10 @@ mod tests {
             assert!(
                 audit.after_pass() > 0,
                 "{args}: nothing was evaluated after a pass"
+            );
+            assert!(
+                audit.in_check() > 0,
+                "{args}: nothing was evaluated in check"
             );
             assert!(
                 audit.deepest() > usize::try_from(d).expect("a small depth"),

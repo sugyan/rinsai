@@ -279,7 +279,7 @@ fn check(spec: &OptionSpec, value: &str) -> Result<bool, OptionError> {
     })
 }
 
-/// A path, read verbatim, with [`EMPTY`] read as no path at all.
+/// A path, with [`EMPTY`] read as no path at all.
 fn filename(spec: &OptionSpec, value: &str) -> Result<String, OptionError> {
     // The same kind guard as `check`'s.
     let OptionKind::Filename = spec.kind else {

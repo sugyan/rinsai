@@ -235,8 +235,6 @@ impl<W: Write + Send + 'static> Engine<W> {
                 }
             }
         };
-        // Queued behind whatever the worker is doing, never waited on —
-        // `SearchDriver::set_hash` carries why.
         if !self.driver.set_network(network) {
             warn("the search thread is gone; `EvalFile` was not delivered");
         }

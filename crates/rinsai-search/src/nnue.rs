@@ -1,5 +1,4 @@
-//! A network's evaluation inside the search: an accumulator per ply, each
-//! carried from its parent's by the move or the pass between them.
+//! A network's evaluation inside the search: an accumulator per ply.
 //!
 //! ⚠️ **What a move changes is read off the board on both sides of it**: what
 //! moved and what it took before the move is made, by [`Nnue::before_move`],
@@ -31,8 +30,7 @@ enum Change {
 /// One network, and the accumulators a search keeps for it.
 pub(crate) struct Nnue {
     network: Arc<Network>,
-    /// One per ply, the root's at 0, each filled by [`Self::enter`] at its
-    /// ply.
+    /// One per ply, the root's at 0.
     accumulators: Vec<Accumulator>,
     /// `changes[ply]` took the position at `ply - 1` to the one at `ply`.
     changes: Vec<Change>,
@@ -256,6 +254,7 @@ impl Inputs {
 pub(crate) struct Audit {
     evaluations: core::cell::Cell<u64>,
     after_pass: core::cell::Cell<u64>,
+    in_check: core::cell::Cell<u64>,
     deepest: core::cell::Cell<usize>,
 }
 
@@ -271,6 +270,8 @@ impl Audit {
         self.evaluations.set(self.evaluations.get() + 1);
         self.after_pass
             .set(self.after_pass.get() + u64::from(after_pass));
+        self.in_check
+            .set(self.in_check.get() + u64::from(board.in_check()));
         self.deepest.set(self.deepest.get().max(ply));
     }
 
@@ -281,6 +282,11 @@ impl Audit {
     /// The evaluations at a node a pass reached.
     pub(crate) fn after_pass(&self) -> u64 {
         self.after_pass.get()
+    }
+
+    /// The evaluations at a node in check.
+    pub(crate) fn in_check(&self) -> u64 {
+        self.in_check.get()
     }
 
     /// The deepest ply evaluated at.
