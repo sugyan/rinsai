@@ -82,6 +82,15 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     },
 ];
 
+/// The bounds of the declared spin option `name`, for a front end that takes
+/// the same setting another way.
+pub(crate) fn spin_bounds(name: &str) -> Option<(i64, i64)> {
+    OPTIONS.iter().find_map(|spec| match spec.kind {
+        OptionKind::Spin { min, max, .. } if spec.name == name => Some((min, max)),
+        _ => None,
+    })
+}
+
 impl fmt::Display for OptionSpec {
     /// The `option name …` line of the `usi` response.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -305,11 +314,10 @@ mod tests {
 
     /// Setting one option must leave every other alone.
     ///
-    /// This is the test for the `Slot` indirection. Sabotage: dispatch on
-    /// `spec.kind` instead of `spec.slot` and add a second spin option —
-    /// `setoption name Threads value 4` then writes into `hash_mb` and this
-    /// goes red. Written as a loop over `OPTIONS` so it covers whatever the
-    /// table holds.
+    /// This is the test for the `Slot` indirection. Sabotage: dispatching on
+    /// `spec.kind` instead of `spec.slot`, a spin writing `hash_mb`, fails
+    /// this with `DeliveryMargin` reading as unchanged once set. Written as a
+    /// loop over `OPTIONS` so it covers whatever the table holds.
     #[test]
     fn setting_one_option_does_not_disturb_the_others() {
         for spec in OPTIONS {

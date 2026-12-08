@@ -104,7 +104,8 @@ impl SearchSignals {
 /// One search to run.
 #[derive(Debug)]
 pub struct SearchJob {
-    /// Increments per `go`, so a transcript can be matched to a job.
+    /// Handed back with this job's answer, so a caller can tell which job an
+    /// answer belongs to. The driver neither assigns nor checks it.
     pub id: u64,
     /// The searcher's own copy of the game — see [`Game`]'s `Clone`. Nothing is
     /// shared with the protocol thread, so there is no lock on the board and a
@@ -226,13 +227,14 @@ pub struct SearchDriver {
 }
 
 impl SearchDriver {
-    /// Starts the worker. `emit` is called with each search's answer, on the
-    /// worker thread — it is supplied by the caller so that nothing in this
-    /// crate has to know how a `bestmove` is spelled.
+    /// Starts the worker. `emit` is called with each search's answer and the
+    /// [`SearchJob::id`] it answers, on the worker thread — it is supplied by
+    /// the caller so that nothing in this crate has to know how a move is
+    /// spelled on the wire.
     pub fn spawn<S, E>(searcher: S, sink: Arc<dyn InfoSink>, emit: E) -> Self
     where
         S: Searcher + 'static,
-        E: Fn(BestMove) + Send + 'static,
+        E: Fn(u64, BestMove) + Send + 'static,
     {
         let (tx, rx) = channel();
         let handle = thread::Builder::new()
@@ -349,7 +351,7 @@ fn worker<S: Searcher>(
     mut searcher: S,
     rx: &Receiver<Command>,
     sink: &dyn InfoSink,
-    emit: &dyn Fn(BestMove),
+    emit: &dyn Fn(u64, BestMove),
 ) {
     for command in rx {
         // Two catches, two different guarantees. **This outer one keeps the
@@ -393,7 +395,7 @@ fn worker<S: Searcher>(
                         }
                     }
 
-                    emit(best);
+                    emit(job.id, best);
                 }
             }
         }));
@@ -471,7 +473,7 @@ mod tests {
         let mut driver = SearchDriver::spawn(
             Recorder(Arc::clone(&seen), Arc::clone(&games)),
             sink,
-            move |best| {
+            move |_, best| {
                 recorded
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -501,6 +503,31 @@ mod tests {
         assert_eq!(answers.lock().unwrap_or_else(|e| e.into_inner()).len(), 5);
     }
 
+    /// Each answer carries the id of the job it answers, which is what lets a
+    /// caller drop an answer for a game that has already ended. The ids are
+    /// out of order and far from zero, so a driver that numbered the answers
+    /// itself would fail here rather than match by coincidence.
+    ///
+    /// Sabotage: `worker` passing `0` instead of `job.id` to `emit` fails this
+    /// with `[0, 0]` against `[41, 7]`.
+    #[test]
+    fn an_answer_carries_its_jobs_id() {
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&ids);
+        let mut driver = SearchDriver::spawn(
+            Recorder(Arc::default(), Arc::default()),
+            Arc::new(SilentSink),
+            move |id, _| {
+                recorded.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+            },
+        );
+        for id in [41, 7] {
+            assert!(driver.submit(job(id, Limits::default())));
+        }
+        driver.shutdown();
+        assert_eq!(*ids.lock().unwrap_or_else(|e| e.into_inner()), vec![41, 7]);
+    }
+
     /// A panicking search must still answer, and must not take the worker with
     /// it.
     ///
@@ -522,7 +549,7 @@ mod tests {
 
         let answers = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&answers);
-        let mut driver = SearchDriver::spawn(Bomb, Arc::new(SilentSink), move |best| {
+        let mut driver = SearchDriver::spawn(Bomb, Arc::new(SilentSink), move |_, best| {
             recorded
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -559,7 +586,7 @@ mod tests {
         }
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut driver = SearchDriver::spawn(BadNewGame, Arc::new(SilentSink), move |_| {
+        let mut driver = SearchDriver::spawn(BadNewGame, Arc::new(SilentSink), move |_, _| {
             let _ = tx.send(());
         });
         assert!(driver.new_game());
@@ -582,7 +609,7 @@ mod tests {
             }
         }
 
-        let mut driver = SearchDriver::spawn(Idle, Arc::new(SilentSink), |_| {});
+        let mut driver = SearchDriver::spawn(Idle, Arc::new(SilentSink), |_, _| {});
         assert!(driver.submit(job(1, Limits::default())));
         driver.shutdown();
         assert!(
@@ -612,7 +639,7 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            let driver = SearchDriver::spawn(Waiter, Arc::new(SilentSink), |_| {});
+            let driver = SearchDriver::spawn(Waiter, Arc::new(SilentSink), |_, _| {});
             assert!(driver.submit(job(
                 1,
                 Limits {
@@ -654,7 +681,7 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            let mut driver = SearchDriver::spawn(Waiter, Arc::new(SilentSink), |_| {});
+            let mut driver = SearchDriver::spawn(Waiter, Arc::new(SilentSink), |_, _| {});
             let infinite = Limits {
                 infinite: true,
                 ..Limits::default()
@@ -685,7 +712,7 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let signals = Arc::new(SearchSignals::new());
-        let driver = SearchDriver::spawn(Immediate, Arc::new(SilentSink), move |_| {
+        let driver = SearchDriver::spawn(Immediate, Arc::new(SilentSink), move |_, _| {
             let _ = tx.send(());
         });
         assert!(driver.submit(SearchJob {

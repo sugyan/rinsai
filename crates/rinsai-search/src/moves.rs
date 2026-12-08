@@ -330,7 +330,7 @@ impl Default for MoveBuf {
 /// Whether `mv` is legal in `position`, without allocating.
 ///
 /// shunsai has no `is_legal`: generation is always fully legal, so nothing
-/// inside it ever needs to ask. The caller is moves arriving over USI.
+/// inside it ever needs to ask.
 ///
 /// **The search is not a caller and is not going to be.** A transposition
 /// move is validated by scanning the list its node generated anyway, which is
@@ -386,13 +386,12 @@ pub fn is_legal(position: &Position, mv: Move) -> bool {
             // Continue rather than fail: every set that is not the one holding
             // `mv` lands here, which on a full walk is nearly all of them —
             // usually with the variants matching and the origin guard failing.
-            //
-            // ⚠️ **A `MoveSet` variant added upstream also lands here, and
-            // silently**, unlike `generate_captures`'s exhaustive `match` next
-            // door. Legal moves of that variant would be reported illegal, and
-            // `Game::push_move` is the only caller — the engine would refuse a
-            // GUI's `position` line with nothing failing to compile.
-            _ => ControlFlow::Continue(()),
+            // Spelled out rather than `_`, so that a variant added upstream to
+            // either enum fails to compile instead of reading as illegal.
+            (
+                MoveSet::Normal { .. } | MoveSet::Drop { .. },
+                Move::Normal { .. } | Move::Drop { .. },
+            ) => ControlFlow::Continue(()),
         })
         .is_break()
 }
