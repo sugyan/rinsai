@@ -40,6 +40,22 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 };
             }
+            // A CSA client instead of USI on stdio. Strict where USI is lenient:
+            // a client left running on a mistyped setting plays games nobody
+            // meant, so every argument after this one must be understood.
+            "--csa" => {
+                let rest: Vec<String> = args.collect();
+                let password = std::env::var(rinsai::csa::PASSWORD_ENV).ok();
+                return match rinsai::csa::Config::from_args(&rest, password) {
+                    Ok(config) => {
+                        rinsai::csa::run(&config, NegamaxSearcher::with_hash_mb(config.hash_mb()))
+                    }
+                    Err(e) => {
+                        eprintln!("rinsai: csa: {e}");
+                        ExitCode::from(rinsai::csa::CONFIG_ERROR_STATUS)
+                    }
+                };
+            }
             other => eprintln!("rinsai: ignoring unrecognised argument `{other}`"),
         }
     }

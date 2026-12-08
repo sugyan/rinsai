@@ -38,8 +38,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rinsai_search::{BestMove, Game, SearchDriver, SearchJob, SearchSignals, Searcher};
 
+use crate::line::{self, LineRead};
 use crate::output::Output;
 use command::{GuiCommand, parse_line};
+pub(crate) use options::spin_bounds;
 use options::{OPTIONS, Options, Slot};
 
 /// Runs the protocol until `quit` or end of input.
@@ -71,7 +73,7 @@ where
     // and a `stop` is ignored — both correct for a finished search.
     let outstanding = Arc::new(AtomicUsize::new(0));
     let finished = Arc::clone(&outstanding);
-    let driver = SearchDriver::spawn(searcher, sink, move |best| {
+    let driver = SearchDriver::spawn(searcher, sink, move |_, best| {
         finished.fetch_sub(1, Ordering::AcqRel);
         emitter.bestmove(best);
     });
@@ -90,25 +92,34 @@ where
     // ⚠️ Read bytes, not `String`. `BufRead::lines` yields `Err(InvalidData)`
     // for any line that is not valid UTF-8, indistinguishable from a real I/O
     // error — so one stray byte ends the engine silently, exit status 0,
-    // nothing in the log. Not exotic input: a Japanese Windows GUI speaks
-    // CP932, so `setoption name EvalFile value C:\将棋\eval` is the shape that
-    // arrives.
+    // nothing in the log.
     let mut input = input;
     let mut buf = Vec::new();
     loop {
-        buf.clear();
-        match input.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {}
+        let line = match line::read_line(&mut input, &mut buf, line::MAX_LINE_BYTES) {
+            Ok(LineRead::Eof) => break,
+            Ok(LineRead::TooLong) => {
+                warn(&format!(
+                    "stdin: a line longer than {} bytes was discarded",
+                    line::MAX_LINE_BYTES
+                ));
+                if let Err(e) = line::skip_line(&mut input) {
+                    warn(&format!("stdin: {e}"));
+                    break;
+                }
+                continue;
+            }
+            Ok(LineRead::Line { text, lossy }) => {
+                if lossy {
+                    warn("stdin: a line was not valid UTF-8 and was read with replacements");
+                }
+                text
+            }
             Err(e) => {
                 warn(&format!("stdin: {e}"));
                 break;
             }
-        }
-        let line = String::from_utf8_lossy(&buf);
-        if matches!(line, std::borrow::Cow::Owned(_)) {
-            warn("stdin: a line was not valid UTF-8 and was read with replacements");
-        }
+        };
         let Some(command) = parse_line(&line) else {
             continue;
         };
