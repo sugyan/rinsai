@@ -2467,8 +2467,7 @@ mod tests {
     ///
     /// This catches a line assembled out of the wrong plies — the classic
     /// ply-threaded-PV bug, and one that looks plausible in a GUI until
-    /// somebody replays it. It lives here rather than in the conformance suite
-    /// because no dialogue there gets past depth 1.
+    /// somebody replays it.
     ///
     /// Sabotage: append the child line before the move in `update_pv`, or drop
     /// **[`Self::qsearch`]'s** `stack[ply].pv.clear()`. Not [`Self::negamax`]'s,
@@ -2526,7 +2525,7 @@ mod tests {
     /// Sabotage: drop the deadline arm from `Budget::expired`.
     ///
     /// **It fails rather than hanging, and that is what the off-thread
-    /// `recv_timeout` above is for.** Something else in the suite does wedge on
+    /// `recv_timeout` is for.** Something else in the suite does wedge on
     /// that mutation — `the_first_root_move_is_never_abandoned` searches on the
     /// calling thread — so a sweep that only watches the suite as a whole
     /// attributes the hang to the wrong test.

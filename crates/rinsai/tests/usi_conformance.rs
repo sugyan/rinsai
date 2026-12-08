@@ -684,9 +684,7 @@ fn a_position_line_longer_than_a_long_game_is_accepted() {
 /// readers expect, with a principal variation the protocol layer could replay.
 ///
 /// ⚠️ **No depth is available here, and it is a property of this harness.**
-/// `drive` hands `usi::run` the whole script at once, so `quit` is read
-/// microseconds after `go` and every dialogue in this file — `go movetime 1`
-/// included — is answered from the depth-1 iteration. Anything needing a search
+/// `drive` hands `usi::run` the whole script at once. Anything needing a search
 /// of a stated size lives in `rinsai-search`'s own tests or over real pipes.
 ///
 /// Same reason no *exact* `seldepth` can be asserted: the value is a race
