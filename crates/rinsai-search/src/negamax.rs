@@ -2974,8 +2974,7 @@ mod tests {
     /// before its turn comes. All three properties are asserted.
     ///
     /// Sabotage: pass `false` for `in_check` at the reduction's call and this
-    /// goes red, with seven other tests in this crate and `rinsai`'s two
-    /// `bench` tests.
+    /// goes red, with `rinsai`'s two `bench` tests.
     #[test]
     fn an_evasion_is_never_reduced() {
         /// Whether `mv` neither captures, promotes nor gives check on `board`.
@@ -3023,9 +3022,8 @@ mod tests {
     /// first move is quiet. Both properties are asserted.
     ///
     /// Sabotage: pass `i` for `i - base` at the reduction's call and this goes
-    /// red, with twenty-four other tests in this crate and `rinsai`'s
-    /// `a_scripted_game_over_real_pipes`; `rinsai`'s two `bench` tests stay
-    /// green.
+    /// red, with `rinsai`'s `a_scripted_game_over_real_pipes`; `rinsai`'s two
+    /// `bench` tests stay green.
     #[test]
     fn a_node_counts_its_moves_from_its_own_list() {
         let args = "sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1";
@@ -3181,8 +3179,7 @@ mod tests {
     /// …and `usinewgame` takes it away again, because the next game's positions
     /// are not merely stale — the entries describe a different tree.
     ///
-    /// Sabotage: make `new_game` a no-op and the second count drops, exactly as
-    /// in the test above.
+    /// Sabotage: make `new_game` a no-op and the second count drops.
     #[test]
     fn usinewgame_empties_the_table() {
         let (first, second) = twice(1, "startpos", depth(6), Searcher::new_game);
