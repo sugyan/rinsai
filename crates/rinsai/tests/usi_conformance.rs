@@ -19,12 +19,16 @@
 //! [`assert_legal_after`] asserts the property that actually matters.
 
 use std::io::{Cursor, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rinsai_nnue::testing::Raw;
+use rinsai_nnue::{Accumulator, Network};
 use rinsai_search::{
     BestMove, Game, InfoSink, Limits, NegamaxSearcher, Score, SearchJob, Searcher,
 };
+use shogi_core::Color;
 
 // ---------------------------------------------------------------- scaffolding
 
@@ -50,6 +54,10 @@ struct Recorded {
     hash_mb: Arc<Mutex<Vec<usize>>>,
     /// Every `set_delivery_margin` the protocol layer delivered, in order.
     margin: Arc<Mutex<Vec<Duration>>>,
+    /// Every `set_network` the protocol layer delivered, in order, each
+    /// network as what it evaluates an accumulator of zeros at: the networks
+    /// these tests write are [`Raw::constant`]s, so that is their constant.
+    networks: Arc<Mutex<Vec<Option<i32>>>>,
 }
 
 impl Recorded {
@@ -63,6 +71,10 @@ impl Recorded {
 
     fn margin(&self) -> Vec<Duration> {
         self.margin.lock().unwrap().clone()
+    }
+
+    fn networks(&self) -> Vec<Option<i32>> {
+        self.networks.lock().unwrap().clone()
     }
 }
 
@@ -90,6 +102,12 @@ impl Searcher for CapturingSearcher {
 
     fn set_delivery_margin(&mut self, margin: Duration) {
         self.recorded.margin.lock().unwrap().push(margin);
+    }
+
+    fn set_network(&mut self, network: Option<Arc<Network>>) {
+        let constant =
+            network.map(|network| network.evaluate(&Accumulator::new(&network), Color::Black));
+        self.recorded.networks.lock().unwrap().push(constant);
     }
 }
 
@@ -129,6 +147,14 @@ fn dialogue_capturing(script: &str, block: bool) -> (Vec<String>, Recorded) {
         script,
     );
     (lines, recorded)
+}
+
+/// A file under the target's scratch directory holding `raw`, by a `name`
+/// no other test uses.
+fn network_file(name: &str, raw: &Raw) -> String {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, raw.encode()).expect("the scratch directory is writable");
+    path.to_str().expect("a UTF-8 path").to_owned()
 }
 
 /// The moves after ` pv ` in an `info` line, as USI tokens.
@@ -489,6 +515,82 @@ fn setoption_delivery_margin_reaches_the_searcher() {
         !lines.iter().any(|l| l.contains("not yet used")),
         "{lines:?}"
     );
+}
+
+/// `EvalFile` reaches the searcher at `isready` rather than at `setoption`,
+/// and only when it names another file than the one sent last; `<empty>` and
+/// an empty value both go back to material.
+#[test]
+fn an_eval_file_reaches_the_searcher_at_isready_once_per_change() {
+    let one = network_file("usi-conformance-once-1.nnue", &Raw::constant(1));
+    let two = network_file("usi-conformance-once-2.nnue", &Raw::constant(2));
+    let (_, recorded) = dialogue_capturing(
+        &format!("usi\nsetoption name EvalFile value {one}\nquit\n"),
+        false,
+    );
+    assert_eq!(recorded.networks(), vec![], "sent before `isready`");
+
+    let (lines, recorded) = dialogue_capturing(
+        &format!(
+            "setoption name EvalFile value {one}\nisready\nisready\n\
+             setoption name EvalFile value {two}\nisready\n\
+             setoption name EvalFile value <empty>\nisready\n\
+             setoption name EvalFile value {one}\nisready\n\
+             setoption name EvalFile value\nisready\nquit\n"
+        ),
+        false,
+    );
+    assert_eq!(lines.iter().filter(|l| *l == "readyok").count(), 6);
+    assert_eq!(
+        recorded.networks(),
+        vec![Some(1), Some(2), None, Some(1), None]
+    );
+    assert!(!lines.iter().any(|l| l.contains("error")), "{lines:?}");
+}
+
+/// A file that cannot be read is reported on the wire, still answered with
+/// `readyok`, and leaves the searcher's network as it was; the next `isready`
+/// tries it again.
+#[test]
+fn an_eval_file_that_cannot_be_read_is_reported_and_reaches_nobody() {
+    let one = network_file("usi-conformance-unread-1.nnue", &Raw::constant(1));
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let junk = scratch.join("usi-conformance-unread-junk.nnue");
+    std::fs::write(&junk, b"not a network").expect("the scratch directory is writable");
+    let missing = scratch.join("usi-conformance-unread-missing.nnue");
+    let _ = std::fs::remove_file(&missing);
+    let (lines, recorded) = dialogue_capturing(
+        &format!(
+            "setoption name EvalFile value {one}\nisready\n\
+             setoption name EvalFile value {}\nisready\nisready\n\
+             setoption name EvalFile value {}\nisready\nquit\n",
+            missing.display(),
+            junk.display()
+        ),
+        false,
+    );
+    assert_eq!(lines.iter().filter(|l| *l == "readyok").count(), 4);
+    let reported = lines
+        .iter()
+        .filter(|l| l.starts_with("info string error: EvalFile "))
+        .count();
+    assert_eq!(reported, 3, "{lines:?}");
+    assert_eq!(recorded.networks(), vec![Some(1)]);
+}
+
+/// The network a file holds is the one the search evaluates with:
+/// `constant(123)` scores a depth-1 search at -123.
+#[test]
+fn the_search_evaluates_with_the_eval_file_network() {
+    let path = network_file("usi-conformance-search.nnue", &Raw::constant(123));
+    let lines = dialogue(&format!(
+        "setoption name EvalFile value {path}\nisready\nposition startpos\ngo depth 1\nquit\n"
+    ));
+    let info = lines
+        .iter()
+        .rfind(|l| l.starts_with("info depth"))
+        .expect("an info line");
+    assert!(info.contains(" score cp -123 "), "{info}");
 }
 
 /// A value the spin bounds reject changes nothing and reaches nobody. Without

@@ -19,8 +19,8 @@
 //! Bad input never changes engine state and never stops the loop, and is always
 //! reported on stderr, where it cannot desync the protocol. It is *additionally*
 //! reported as `info string error: …` only when the GUI's model of the engine
-//! would otherwise be wrong — in practice, a refused `position`. Unknown
-//! commands are ignored silently, as the specification requires.
+//! would otherwise be wrong. Unknown commands are ignored silently, as the
+//! specification requires.
 
 // Never panic on input. ⚠️ These are `restriction` lints, so `-D warnings`
 // alone does not enable them; this attribute is what makes the rule
@@ -33,11 +33,13 @@ mod command;
 mod options;
 
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rinsai_search::{BestMove, Game, SearchDriver, SearchJob, SearchSignals, Searcher};
 
+use crate::eval_file;
 use crate::line::{self, LineRead};
 use crate::output::Output;
 use command::{GuiCommand, parse_line};
@@ -83,6 +85,7 @@ where
         driver,
         game: Game::from_startpos(),
         options: Options::default(),
+        delivered_eval_file: String::new(),
         outstanding,
         pondering: false,
         next_id: 0,
@@ -146,6 +149,8 @@ struct Engine<W: Write + Send + 'static> {
     /// there is no lock on the board anywhere in this program.
     game: Game,
     options: Options,
+    /// The `EvalFile` whose network the worker was last sent, `""` for none.
+    delivered_eval_file: String,
     /// Searches submitted but not yet answered. Raised here, lowered by the
     /// worker — the only thing that tells the protocol thread a search ended on
     /// its own rather than by `stop`.
@@ -196,17 +201,46 @@ impl<W: Write + Send + 'static> Engine<W> {
         self.out.line("usiok");
     }
 
-    fn ready(&self) {
+    fn ready(&mut self) {
         // The specification lets an engine take arbitrarily long here, which is
-        // where slow initialisation belongs. Nothing uses that yet: the
-        // transposition table is allocated in `main`, and a resize goes to the
-        // worker rather than through here.
+        // where reading a network file belongs.
+        self.deliver_network();
         for (name, planned) in self.options.unhonoured_changes() {
             self.out.info_string(&format!(
                 "warning: option {name} is accepted but not yet used (planned: {planned})"
             ));
         }
         self.out.line("readyok");
+    }
+
+    /// Sends the worker the network `EvalFile` names, unless it was the last
+    /// one sent. A file that cannot be read is reported, leaves the
+    /// evaluation as it was, and is tried again at the next `isready`.
+    fn deliver_network(&mut self) {
+        let wanted = self.options.eval_file();
+        if wanted == self.delivered_eval_file {
+            return;
+        }
+        let network = if wanted.is_empty() {
+            None
+        } else {
+            match eval_file::load(Path::new(wanted)) {
+                Ok(network) => Some(Arc::new(network)),
+                Err(e) => {
+                    let message = format!("error: EvalFile {wanted}: {e}");
+                    warn(&message);
+                    // The GUI believes the network it named is in use.
+                    self.out.info_string(&message);
+                    return;
+                }
+            }
+        };
+        // Queued behind whatever the worker is doing, never waited on —
+        // `SearchDriver::set_hash` carries why.
+        if !self.driver.set_network(network) {
+            warn("the search thread is gone; `EvalFile` was not delivered");
+        }
+        self.delivered_eval_file = wanted.to_owned();
     }
 
     fn set_option(&mut self, name: &str, value: Option<&str>) {
@@ -224,6 +258,8 @@ impl<W: Write + Send + 'static> Engine<W> {
                 }
             }
             Ok(Slot::Ponder) => {}
+            // Read at `isready`.
+            Ok(Slot::EvalFile) => {}
             // Not state-affecting from the GUI's point of view, so stderr only.
             Err(e) => warn(&format!("setoption: {e}")),
         }

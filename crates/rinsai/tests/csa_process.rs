@@ -7,10 +7,12 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rinsai_nnue::testing::Raw;
 use rinsai_search::Game;
 use shogi_core::Square;
 
@@ -89,16 +91,12 @@ fn finish(mut child: Child) -> Output {
     child.wait_with_output().expect("the output can be read")
 }
 
-/// One game as Black against a server that echoes two moves and resigns.
-/// The clock is a single second with nothing added, and the margin takes all
-/// of it, so each answer comes from the engine's first iteration and the test
-/// stays short.
-///
-/// Sabotage: logging the password in the client's `login` fails this on the
-/// stderr assertion. Renaming `PASSWORD_ENV` fails it at once on the exit
-/// status, before the join.
-#[test]
-fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
+/// One game as Black, the engine started with `extra` arguments, against a
+/// server that echoes two moves and resigns: the process's output, and the
+/// moves it sent. The clock is a single second with nothing added, and the
+/// margin takes all of it, so each answer comes from the engine's first
+/// iteration and the game stays short.
+fn one_game(extra: &[&str]) -> (Output, Vec<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
@@ -155,6 +153,7 @@ fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
         .args(["--csa", "--host", "127.0.0.1", "--port", &port.to_string()])
         .args(["--user", "tester", "--games", "1", "--hash", "16"])
         .args(["--margin-ms", "1000"])
+        .args(extra)
         .env("RINSAI_CSA_PASSWORD", PASSWORD)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -162,15 +161,41 @@ fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
         .spawn()
         .expect("the engine starts");
     let output = finish(child);
-    let stderr = String::from_utf8_lossy(&output.stderr);
     // Before the join: an engine that exited without playing says why here.
-    assert!(output.status.success(), "{:?}\n{stderr}", output.status);
+    assert!(
+        output.status.success(),
+        "{:?}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     let moves = server.join().expect("the server's script held");
     assert_eq!(moves.len(), 2);
+    (output, moves)
+}
+
+/// Sabotage: logging the password in the client's `login` fails this on the
+/// stderr assertion. Renaming `PASSWORD_ENV` fails it at once on the exit
+/// status, before the join.
+#[test]
+fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
+    let (output, _) = one_game(&[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     // CSA mode never speaks on stdout, which belongs to USI.
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
     assert!(!stderr.contains("not-for-the-log"), "{stderr}");
     assert!(stderr.contains("LOGIN tester ********"), "{stderr}");
+}
+
+/// `--eval-file`'s network is the one the engine plays with: `constant(123)`
+/// scores each first iteration at -123, and the log carries the `info` line
+/// of every move.
+#[test]
+fn the_binary_plays_with_the_network_it_is_given() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("csa-process-game.nnue");
+    std::fs::write(&path, Raw::constant(123).encode()).expect("the scratch directory is writable");
+    let (output, _) = one_game(&["--eval-file", path.to_str().expect("a UTF-8 path")]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(" score cp -123 "), "{stderr}");
 }
 
 /// A mistyped or missing setting is refused before the client connects: the
@@ -192,11 +217,22 @@ fn a_setting_the_client_cannot_use_exits_with_status_two() {
         "--user",
         "tester",
     ];
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let junk = scratch.join("csa-process-junk.nnue");
+    std::fs::write(&junk, b"not a network").expect("the scratch directory is writable");
+    let missing = scratch.join("csa-process-missing.nnue");
+    let _ = std::fs::remove_file(&missing);
+    let (junk, missing) = (
+        junk.to_str().expect("a UTF-8 path"),
+        missing.to_str().expect("a UTF-8 path"),
+    );
     for (extra, password) in [
         (&["--bogus", "1"][..], Some("pw")),
         (&[][..], None),
         (&["--games", "0"][..], Some("pw")),
         (&["--hash", "0"][..], Some("pw")),
+        (&["--eval-file", missing][..], Some("pw")),
+        (&["--eval-file", junk][..], Some("pw")),
     ] {
         let mut command = engine();
         command

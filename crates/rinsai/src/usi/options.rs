@@ -22,13 +22,22 @@ pub(crate) enum Slot {
     HashMb,
     Ponder,
     DeliveryMarginMs,
+    EvalFile,
 }
 
 /// What kind of control a GUI should show, and its default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OptionKind {
-    Check { default: bool },
-    Spin { default: i64, min: i64, max: i64 },
+    Check {
+        default: bool,
+    },
+    Spin {
+        default: i64,
+        min: i64,
+        max: i64,
+    },
+    /// A path, by default none.
+    Filename,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +89,12 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         slot: Slot::Ponder,
         planned: Some("ponder"),
     },
+    OptionSpec {
+        name: "EvalFile",
+        kind: OptionKind::Filename,
+        slot: Slot::EvalFile,
+        planned: None,
+    },
 ];
 
 /// The bounds of the declared spin option `name`, for a front end that takes
@@ -100,16 +115,22 @@ impl fmt::Display for OptionSpec {
             OptionKind::Spin { default, min, max } => {
                 write!(f, "spin default {default} min {min} max {max}")
             }
+            OptionKind::Filename => write!(f, "filename default {EMPTY}"),
         }
     }
 }
 
+/// How USI spells an empty string: what a GUI shows, and may send back, for a
+/// `filename` that names no file.
+const EMPTY: &str = "<empty>";
+
 /// The values an operator has set.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Options {
     pub(crate) hash_mb: i64,
     pub(crate) delivery_margin_ms: i64,
     pub(crate) ponder: bool,
+    eval_file: String,
 }
 
 impl Default for Options {
@@ -121,6 +142,7 @@ impl Default for Options {
             hash_mb: rinsai_search::DEFAULT_HASH_MB as i64,
             delivery_margin_ms: rinsai_search::DEFAULT_DELIVERY_MARGIN_MS as i64,
             ponder: false,
+            eval_file: String::new(),
         }
     }
 }
@@ -166,6 +188,7 @@ impl Options {
             Slot::HashMb => self.hash_mb = spin(spec, value)?,
             Slot::DeliveryMarginMs => self.delivery_margin_ms = spin(spec, value)?,
             Slot::Ponder => self.ponder = check(spec, value)?,
+            Slot::EvalFile => self.eval_file = filename(spec, value)?,
         }
         Ok(spec.slot)
     }
@@ -183,6 +206,11 @@ impl Options {
             u64::try_from(self.delivery_margin_ms)
                 .unwrap_or(rinsai_search::DEFAULT_DELIVERY_MARGIN_MS),
         )
+    }
+
+    /// The network file to evaluate with, or `""` for none.
+    pub(crate) fn eval_file(&self) -> &str {
+        &self.eval_file
     }
 
     /// Options an operator has changed that the engine does not act on yet.
@@ -205,6 +233,7 @@ impl Options {
                 self.delivery_margin_ms != default
             }
             (Slot::Ponder, OptionKind::Check { default }) => self.ponder != default,
+            (Slot::EvalFile, OptionKind::Filename) => !self.eval_file.is_empty(),
             // A slot declared with a control it cannot hold is a table error,
             // not operator input; treat it as unchanged rather than guessing.
             _ => false,
@@ -250,6 +279,22 @@ fn check(spec: &OptionSpec, value: &str) -> Result<bool, OptionError> {
     })
 }
 
+/// A path, read verbatim, with [`EMPTY`] read as no path at all.
+fn filename(spec: &OptionSpec, value: &str) -> Result<String, OptionError> {
+    // The same kind guard as `check`'s.
+    let OptionKind::Filename = spec.kind else {
+        return Err(OptionError::BadValue {
+            name: spec.name,
+            value: value.to_owned(),
+        });
+    };
+    Ok(if value == EMPTY {
+        String::new()
+    } else {
+        value.to_owned()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +308,7 @@ mod tests {
                 "option name USI_Hash type spin default 256 min 1 max 65536",
                 "option name DeliveryMargin type spin default 30 min 0 max 10000",
                 "option name USI_Ponder type check default false",
+                "option name EvalFile type filename default <empty>",
             ]
         );
     }
@@ -325,6 +371,7 @@ mod tests {
             let value = match spec.kind {
                 OptionKind::Spin { default, max, .. } => (default + 1).min(max).to_string(),
                 OptionKind::Check { default } => (!default).to_string(),
+                OptionKind::Filename => "nn.bin".to_owned(),
             };
             options
                 .set(spec.name, Some(&value))
@@ -378,6 +425,26 @@ mod tests {
             })
         );
         assert_eq!(options.hash_mb, Options::default().hash_mb);
+    }
+
+    /// A path keeps its spaces, and both spellings of an empty string name no
+    /// file.
+    #[test]
+    fn an_eval_file_is_a_path_or_none() {
+        let mut options = Options::default();
+        assert_eq!(options.eval_file(), "");
+        for (value, read) in [
+            (
+                "/some path/with spaces/nn.bin",
+                "/some path/with spaces/nn.bin",
+            ),
+            ("<empty>", ""),
+            ("nn.bin", "nn.bin"),
+            ("", ""),
+        ] {
+            assert_eq!(options.set("EvalFile", Some(value)), Ok(Slot::EvalFile));
+            assert_eq!(options.eval_file(), read, "{value}");
+        }
     }
 
     /// The warning must fire only when the operator actually changed
