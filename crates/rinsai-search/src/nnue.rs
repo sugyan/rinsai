@@ -174,18 +174,18 @@ impl Nnue {
     /// The network's evaluation of `board`, the position at `ply`, for its
     /// side to move, kept inside the evaluation band.
     pub(crate) fn evaluate(&self, ply: usize, board: &Position) -> Score {
-        #[cfg(test)]
-        if let Some(audit) = &self.audit {
-            audit.check(self, ply, board);
-        }
         let centipawns = self
             .network
             .evaluate(&self.accumulators[ply], board.side_to_move());
-        Score::cp(centipawns).clamp_to_eval()
+        let score = Score::cp(centipawns).clamp_to_eval();
+        #[cfg(test)]
+        if let Some(audit) = &self.audit {
+            audit.check(self, ply, board, score);
+        }
+        score
     }
 
-    /// Checks every evaluation from here on against an accumulator refreshed
-    /// from the board, and counts them.
+    /// Starts an [`Audit`] of every evaluation from here on.
     #[cfg(test)]
     pub(crate) fn start_audit(&mut self) {
         self.audit = Some(Audit::default());
@@ -247,8 +247,8 @@ impl Inputs {
     }
 }
 
-/// Evaluations checked against an accumulator refreshed from the board, and
-/// counted.
+/// Evaluations checked against an accumulator refreshed from the board and
+/// read for the side to move, and counted.
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct Audit {
@@ -260,11 +260,17 @@ pub(crate) struct Audit {
 
 #[cfg(test)]
 impl Audit {
-    fn check(&self, nnue: &Nnue, ply: usize, board: &Position) {
+    fn check(&self, nnue: &Nnue, ply: usize, board: &Position, score: Score) {
+        let reference = reference(&nnue.network, board);
         assert_eq!(
-            nnue.accumulators[ply],
-            reference(&nnue.network, board),
+            nnue.accumulators[ply], reference,
             "the accumulator at ply {ply} is not its board's"
+        );
+        let centipawns = nnue.network.evaluate(&reference, board.side_to_move());
+        assert_eq!(
+            score,
+            Score::cp(centipawns).clamp_to_eval(),
+            "the evaluation at ply {ply} is not its side to move's"
         );
         let after_pass = matches!(nnue.changes[ply], Change::Pass);
         self.evaluations.set(self.evaluations.get() + 1);

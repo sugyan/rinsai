@@ -91,12 +91,15 @@ fn finish(mut child: Child) -> Output {
     child.wait_with_output().expect("the output can be read")
 }
 
-/// One game as Black, the engine started with `extra` arguments, against a
-/// server that echoes two moves and resigns: the process's output, and the
-/// moves it sent. The clock is a single second with nothing added, and the
-/// margin takes all of it, so each answer comes from the engine's first
-/// iteration and the game stays short.
-fn one_game(extra: &[&str]) -> (Output, Vec<String>) {
+/// The output of one game as Black, the engine started with `extra`
+/// arguments, against a server that answers two moves and resigns after the
+/// third. The clock is a single second with nothing added, and the margin
+/// takes all of it, so each answer comes from the engine's first iteration
+/// and the game stays short.
+///
+/// ⚠️ **The resignation answers a move.** Sent on the engine's turn, it races
+/// the search for the next move, which can then arrive where `LOGOUT` is read.
+fn one_game(extra: &[&str]) -> Output {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
@@ -130,19 +133,20 @@ fn one_game(extra: &[&str]) -> (Output, Vec<String>) {
 
         let mut game = Game::from_startpos();
         let mut moves = Vec::new();
-        for reply in ["-3334FU", "-8384FU"] {
+        for reply in ["-3334FU", "-8384FU", "%TORYO"] {
             let ours = read();
             let token = usi(&game, &ours);
             game.push_usi_move(&token)
                 .unwrap_or_else(|e| panic!("`{ours}` ({token}) is not legal: {e}"));
             send(&format!("{ours},T0"));
             moves.push(ours);
-            let token = usi(&game, reply);
-            game.push_usi_move(&token)
-                .expect("the scripted reply is legal");
+            if reply != "%TORYO" {
+                let token = usi(&game, reply);
+                game.push_usi_move(&token)
+                    .expect("the scripted reply is legal");
+            }
             send(&format!("{reply},T0"));
         }
-        send("%TORYO,T0");
         send("#RESIGN");
         send("#WIN");
         assert_eq!(read(), "LOGOUT");
@@ -169,8 +173,8 @@ fn one_game(extra: &[&str]) -> (Output, Vec<String>) {
         String::from_utf8_lossy(&output.stderr)
     );
     let moves = server.join().expect("the server's script held");
-    assert_eq!(moves.len(), 2);
-    (output, moves)
+    assert_eq!(moves.len(), 3);
+    output
 }
 
 /// Sabotage: logging the password in the client's `login` fails this on the
@@ -178,7 +182,7 @@ fn one_game(extra: &[&str]) -> (Output, Vec<String>) {
 /// status, before the join.
 #[test]
 fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
-    let (output, _) = one_game(&[]);
+    let output = one_game(&[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     // CSA mode never speaks on stdout, which belongs to USI.
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
@@ -193,7 +197,7 @@ fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
 fn the_binary_plays_with_the_network_it_is_given() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("csa-process-game.nnue");
     std::fs::write(&path, Raw::constant(123).encode()).expect("the scratch directory is writable");
-    let (output, _) = one_game(&["--eval-file", path.to_str().expect("a UTF-8 path")]);
+    let output = one_game(&["--eval-file", path.to_str().expect("a UTF-8 path")]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(" score cp -123 "), "{stderr}");
 }

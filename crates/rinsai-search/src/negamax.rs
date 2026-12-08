@@ -1938,9 +1938,7 @@ mod tests {
     /// whole difference between it and the last `info` line's `depth`.
     ///
     /// **The cap is load-bearing and the assertion says so out loud.** It
-    /// has to land *inside* an iteration; one that happened to fall on a
-    /// boundary would leave this green against a `completed_depth` that never
-    /// consulted `self.stopped` at all.
+    /// has to land *inside* an iteration.
     ///
     /// Sabotage: drop the `if !self.stopped` guard around
     /// `completed_depth = depth` and the interrupted iteration is counted.
@@ -2293,7 +2291,7 @@ mod tests {
     /// it — which is what makes it data rather than a copy of `depth`.
     ///
     /// Sabotage: report `depth` as `seldepth` and the tactical half fails;
-    /// never update it in `qsearch` and the lone-kings half fails first, on
+    /// never update it in `qsearch` and the lone-kings half fails, on
     /// `seldepth 2` at depth 3.
     #[test]
     fn seldepth_reaches_past_the_nominal_depth_where_captures_exist() {
@@ -3684,8 +3682,9 @@ mod tests {
     }
 
     /// Every evaluation a search makes with a network reads the accumulator
-    /// its board refreshes to, including at nodes a pass reached, in check
-    /// and in quiescence, which the counts assert were evaluated at.
+    /// its board refreshes to, for its side to move, including at nodes a
+    /// pass reached, in check and in quiescence, which the counts assert were
+    /// evaluated at.
     #[test]
     fn every_evaluation_reads_the_accumulator_its_board_refreshes_to() {
         let raw = Raw::random(&mut Rng::new(3), 8, 4, 4);
