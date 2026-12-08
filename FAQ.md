@@ -276,8 +276,8 @@ against each other.
 Rejected: `ArrayVec<Move, 593>` per ply on the stack — same size but *per node*,
 and `Move` has no `Default`, so an `unsafe`-free version needs `MaybeUninit`,
 which the workspace denies. `Vec<Move>` per ply — one malloc/free per node. A
-ply-indexed array in the search stack, where E3's accumulator stack goes — it
-leaves the move list borrowed while recursing on `&mut stack`.
+ply-indexed array in the search stack — it leaves the move list borrowed while
+recursing on `&mut stack`.
 
 ### Why does `score.rs` have surfaces with no caller?
 
