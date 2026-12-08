@@ -7,6 +7,7 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -230,6 +231,34 @@ fn each_game_is_a_connection_of_its_own() {
         c.send("%TORYO,T1");
         c.send("#RESIGN");
         c.send("#WIN");
+        c.expect("LOGOUT");
+    });
+    let code = play(config(port, "2"), Scripted { hold: false });
+    server.join().expect("the server's script held");
+    assert!(same(code, ExitCode::SUCCESS), "{code:?}");
+}
+
+/// A game the server cancels before it starts is one of the games asked for,
+/// and the run goes on to the next.
+///
+/// Sabotage: `not_played` pushing `Action::Fail` fails this, the client
+/// closing the first connection without `LOGOUT`; `run` connecting once more
+/// than asked fails it on the exit status.
+#[test]
+fn a_cancelled_game_counts_and_the_run_goes_on() {
+    let offers = AtomicUsize::new(0);
+    let (port, server) = serve(2, move |c| {
+        c.login();
+        c.summary("-");
+        if offers.fetch_add(1, Ordering::Relaxed) == 0 {
+            c.expect(&format!("AGREE {ID}"));
+            c.send(&format!("REJECT:{ID} by the Server (timed out)"));
+        } else {
+            c.agree();
+            c.send("%TORYO,T1");
+            c.send("#RESIGN");
+            c.send("#WIN");
+        }
         c.expect("LOGOUT");
     });
     let code = play(config(port, "2"), Scripted { hold: false });

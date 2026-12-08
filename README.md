@@ -11,7 +11,7 @@
 `cargo build --release` builds `target/release/rinsai`.
 
 - **USI** is the default: point a GUI or a match harness at the binary.
-- **CSA**: `rinsai --csa --host HOST --user NAME` plays against a CSA-protocol server such as [floodgate](https://wdoor.c.u-tokyo.ac.jp/shogi/), with the password taken from the environment variable `RINSAI_CSA_PASSWORD`. It plays `--games N` games, one unless told otherwise, and logs every line sent and received on stderr. `--port`, `--hash` (MiB) and `--margin-ms` (the part of the clock a move never spends, left for the network) are optional.
+- **CSA**: `rinsai --csa --host HOST --user NAME` plays against a CSA-protocol server such as [floodgate](https://wdoor.c.u-tokyo.ac.jp/shogi/), with the password taken from the environment variable `RINSAI_CSA_PASSWORD`. It plays `--games N` games, one unless told otherwise, counting one the server cancels before it starts, and logs every line sent and received on stderr. `--port`, `--hash` (MiB) and `--margin-ms` (the part of the clock a move never spends, left for the network) are optional.
 
 ## Concept
 

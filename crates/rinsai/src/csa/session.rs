@@ -197,14 +197,10 @@ impl Session {
             State::Agreed(table) => match line.strip_prefix("START:") {
                 Some(id) if id == table.game_id => self.start(table, now, out),
                 Some(_) => fail(out, format!("`{line}` starts another game")),
-                None if line.starts_with("REJECT:") => {
-                    fail(out, format!("the game was not played: `{line}`"))
-                }
+                None if line.starts_with("REJECT:") => not_played(out, line),
                 None => State::Agreed(table),
             },
-            State::Preparing { .. } if line.starts_with("REJECT:") => {
-                fail(out, format!("the game was not played: `{line}`"))
-            }
+            State::Preparing { .. } if line.starts_with("REJECT:") => not_played(out, line),
             State::Playing(table) => self.play(table, line, now, out),
             State::Over if RESULTS.contains(&line) => {
                 out.push(Action::Finished);
@@ -573,6 +569,13 @@ fn fail(out: &mut Vec<Action>, reason: String) -> State {
     State::Done
 }
 
+/// Ends a game cancelled before it started as over, not failed.
+fn not_played(out: &mut Vec<Action>, line: &str) -> State {
+    out.push(Action::Log(format!("the game was not played: `{line}`")));
+    out.push(Action::Finished);
+    State::Done
+}
+
 #[cfg(test)]
 mod tests {
     use shogi_core::Square;
@@ -819,6 +822,39 @@ mod tests {
         }
         assert_eq!(s.sent(), [&format!("REJECT {ID}")]);
         assert!(s.failed());
+    }
+
+    /// A game the server cancels, after this client agreed or before, is
+    /// over rather than failed; cancelled before, the barrier's late answer
+    /// agrees to nothing.
+    ///
+    /// Sabotage, each failing this: `not_played` pushing `Action::Fail`
+    /// instead, on the case after `AGREE`; the `Preparing` arm calling `fail`,
+    /// on the case before; and that arm keeping its state, with `AGREE` sent
+    /// on the barrier's answer.
+    #[test]
+    fn a_game_cancelled_before_it_starts_is_over_not_failed() {
+        let reject = format!("REJECT:{ID} by the Server (timed out)");
+        for agreed in [true, false] {
+            let mut s = Script::new();
+            for line in summary("+") {
+                s.line(&line);
+            }
+            if agreed {
+                s.answer(BestMove::Resign);
+            }
+            s.line(&reject);
+            assert!(s.finished() && !s.failed(), "agreed: {agreed}");
+            if !agreed {
+                s.answer(BestMove::Resign);
+            }
+            let expected = if agreed {
+                vec![format!("AGREE {ID}")]
+            } else {
+                vec![]
+            };
+            assert_eq!(s.sent(), expected, "agreed: {agreed}");
+        }
     }
 
     #[test]

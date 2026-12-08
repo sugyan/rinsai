@@ -177,8 +177,9 @@ fn in_bounds(flag: &str, option: &str, value: u64) -> Result<(), ConfigError> {
 }
 
 /// Plays `config.games` games, one connection each, and says how it went:
-/// success once they are played, [`CONFIG_ERROR_STATUS`] when the server
-/// refuses the login, and failure for anything else, which ends the run.
+/// success once they are over, [`CONFIG_ERROR_STATUS`] when the server
+/// refuses the login, and failure for anything else, which ends the run. A
+/// game the server cancels before it starts is one of them.
 pub fn run<S: Searcher + 'static>(config: &Config, mut searcher: S) -> ExitCode {
     searcher.set_delivery_margin(config.margin);
     let (tx, rx) = mpsc::channel();
