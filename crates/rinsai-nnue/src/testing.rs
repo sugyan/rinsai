@@ -1,23 +1,39 @@
-//! What the tests share: positions, and networks built in memory.
+//! Networks built in memory, for tests.
+//!
+//! Callers: this crate's tests, and through the `testing` feature those of
+//! `rinsai-search` and `rinsai`, which need a network with weights and no file
+//! is committed.
 
+use std::fmt;
+
+#[cfg(test)]
 use shogi_core::{Color, Hand, PartialPosition, Piece, Square};
+#[cfg(test)]
 use shogi_usi_parser::FromUsi;
 
-use crate::features::{INPUT_DIM, active_features};
+#[cfg(test)]
+use crate::Accumulator;
+use crate::features::INPUT_DIM;
+#[cfg(test)]
+use crate::features::active_features;
 use crate::network::{HALFKP, MAGIC, VERSION};
-use crate::{Accumulator, Network, load_network};
+use crate::{Network, load_network};
 
 /// The drop-heavy middlegame ("matsuri").
+#[cfg(test)]
 pub(crate) const MATSURI: &str =
     "sfen l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1";
 
+#[cfg(test)]
 pub(crate) const MAX_MOVES: &str = "sfen R8/2K1S1SSk/4B4/9/9/9/9/9/1L1L1L3 b RBGSNLP3g3n17p 1";
 
+#[cfg(test)]
 pub(crate) fn position(sfen: &str) -> PartialPosition {
     PartialPosition::from_usi(sfen).expect("valid sfen")
 }
 
 /// `position`'s active inputs in `perspective`'s view.
+#[cfg(test)]
 pub(crate) fn active(position: &PartialPosition, perspective: Color) -> Vec<usize> {
     let king = position.king_position(perspective).expect("both kings");
     let board = Square::all().filter_map(|square| Some((square, position.piece_at(square)?)));
@@ -26,6 +42,7 @@ pub(crate) fn active(position: &PartialPosition, perspective: Color) -> Vec<usiz
 }
 
 /// `position` evaluated from nothing.
+#[cfg(test)]
 pub(crate) fn evaluate(network: &Network, position: &PartialPosition) -> i32 {
     let mut accumulator = Accumulator::new(network);
     for perspective in Color::all() {
@@ -36,6 +53,7 @@ pub(crate) fn evaluate(network: &Network, position: &PartialPosition) -> i32 {
 
 /// `position` turned through 180°, with the colours, the hands and the side to
 /// move swapped: the same game, with the other side playing it.
+#[cfg(test)]
 pub(crate) fn mirror(position: &PartialPosition) -> PartialPosition {
     let mut mirrored = PartialPosition::empty();
     for square in Square::all() {
@@ -52,10 +70,11 @@ pub(crate) fn mirror(position: &PartialPosition) -> PartialPosition {
 }
 
 /// SplitMix64: the same networks on every run, without a dependency.
-pub(crate) struct Rng(u64);
+#[derive(Debug)]
+pub struct Rng(u64);
 
 impl Rng {
-    pub(crate) fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Self(seed)
     }
 
@@ -68,7 +87,7 @@ impl Rng {
     }
 
     /// Uniform in `0..n`, near enough for a test.
-    pub(crate) fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 
@@ -81,7 +100,7 @@ impl Rng {
 
 /// A network as plain arrays, every field of the file free to set, including
 /// to something [`load_network`] refuses.
-pub(crate) struct Raw {
+pub struct Raw {
     pub(crate) magic: [u8; 8],
     pub(crate) version: u32,
     pub(crate) feature_set: u32,
@@ -98,6 +117,17 @@ pub(crate) struct Raw {
     pub(crate) h2_weights: Vec<i8>,
     pub(crate) out_bias: i32,
     pub(crate) out_weights: Vec<i8>,
+}
+
+impl fmt::Debug for Raw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Raw")
+            .field("l1", &self.l1)
+            .field("l2", &self.l2)
+            .field("l3", &self.l3)
+            .field("scale", &self.scale)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Raw {
@@ -125,7 +155,7 @@ impl Raw {
     }
 
     /// Weights drawn from `rng`, far from every bound.
-    pub(crate) fn random(rng: &mut Rng, l1: usize, l2: usize, l3: usize) -> Self {
+    pub fn random(rng: &mut Rng, l1: usize, l2: usize, l3: usize) -> Self {
         let mut raw = Self::zero(l1, l2, l3);
         fill(&mut raw.ft_bias, rng, 16, 112);
         fill(&mut raw.ft_weights, rng, -6, 6);
@@ -137,8 +167,16 @@ impl Raw {
         raw
     }
 
+    /// A network that evaluates every position at `centipawns` for whichever
+    /// side is to move: only the output's bias is set.
+    pub fn constant(centipawns: i32) -> Self {
+        let mut raw = Self::zero(1, 1, 1);
+        raw.out_bias = centipawns;
+        raw
+    }
+
     /// The file this network is.
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut out = self.magic.to_vec();
         let header = [
             self.version,
@@ -176,7 +214,7 @@ impl Raw {
         out
     }
 
-    pub(crate) fn load(&self) -> Network {
+    pub fn load(&self) -> Network {
         load_network(&self.encode()).expect("a network within every bound")
     }
 }

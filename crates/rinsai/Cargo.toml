@@ -17,5 +17,9 @@ workspace = true
 # lib target exists so the conformance tests can drive the protocol loop over
 # in-memory pipes instead of spawning a process per case.
 [dependencies]
+rinsai-nnue.workspace = true
 rinsai-search.workspace = true
 shogi_core.workspace = true
+
+[dev-dependencies]
+rinsai-nnue = { workspace = true, features = ["testing"] }
