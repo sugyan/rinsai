@@ -21,18 +21,21 @@
 
 use core::ops::{ControlFlow, Neg};
 use core::time::Duration;
+use std::sync::Arc;
 
+use rinsai_nnue::Network;
 use shogi_core::{Color, Move};
 use shunsai::Position;
 
 use crate::clock::{Clock, RealClock};
 use crate::declaration;
-use crate::eval;
+use crate::eval::{self, Evaluator};
 use crate::extension;
 use crate::futility;
 use crate::game::HistoryEntry;
 use crate::info::SearchInfo;
 use crate::moves::{MAX_LEGAL_MOVES, MoveBuf};
+use crate::nnue::Nnue;
 use crate::null;
 use crate::ordering::{self, HistoryTable};
 use crate::reduction;
@@ -350,9 +353,6 @@ pub struct NegamaxSearcher<C = RealClock> {
     buf: MoveBuf,
     /// One [`Stack`] entry per ply, `MAX_PLY + 1` of them because a node at
     /// ply `MAX_PLY - 1` reads the entry below it.
-    ///
-    /// One vector rather than one per kind of per-ply state, so that the
-    /// lengths cannot drift apart — [`MAX_PLY`] sizes them together.
     stack: Vec<Stack>,
     /// How readily each quiet move has cut a node off, over the **whole
     /// tree**.
@@ -367,7 +367,7 @@ pub struct NegamaxSearcher<C = RealClock> {
     /// moves `bench`'s frozen counts as well.
     history: HistoryTable,
     /// Survives between searches on purpose — a position's value does not stop
-    /// being true because the clock moved. `usinewgame` is what clears it.
+    /// being true because the clock moved.
     tt: Table,
     /// Every position on the way to the current node, oldest first: the game's
     /// own history, then one entry per move or pass the search has played.
@@ -395,10 +395,6 @@ pub struct NegamaxSearcher<C = RealClock> {
     /// A pass is not a move, so a position before it and one after it are not
     /// two occurrences in any game, and [`Self::verdict`] reads the path from
     /// here up.
-    ///
-    /// ⚠️ **Nothing goes red if [`Self::pass`] stops raising it.**
-    /// `a_repetition_never_counts_a_position_from_before_a_pass` pins what is
-    /// read from it, and nothing pins what is written.
     pass_floor: usize,
     /// The depth the current iteration started at, read only by
     /// [`Self::negamax`]'s assertion of the extension's bound.
@@ -420,6 +416,12 @@ pub struct NegamaxSearcher<C = RealClock> {
     /// clock. Survives between searches: it is an operator setting, not
     /// something a `go` carries.
     margin: Duration,
+    /// The network [`Searcher::set_network`] set, with its accumulators, or
+    /// `None` to evaluate by material.
+    nnue: Option<Nnue>,
+    /// Nodes a pass reached that every condition but that one let pass.
+    #[cfg(test)]
+    passes_refused: u64,
 }
 
 impl NegamaxSearcher<RealClock> {
@@ -464,6 +466,9 @@ impl<C: Clock> NegamaxSearcher<C> {
             stopped: false,
             clock,
             margin: Duration::from_millis(DEFAULT_DELIVERY_MARGIN_MS),
+            nnue: None,
+            #[cfg(test)]
+            passes_refused: 0,
         }
     }
 
@@ -520,6 +525,7 @@ impl<C: Clock> NegamaxSearcher<C> {
                 _ => budget,
             };
             let mv = self.root_moves[i];
+            self.before_move(0, board, mv);
             let undo = board.do_move(mv);
             self.path.push(HistoryEntry::of(board));
             let score = self.child(board, window, depth - 1, 1, budget);
@@ -561,6 +567,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         ply: usize,
         budget: &Budget<'_>,
     ) -> Score {
+        self.before_pass(ply);
         board.do_null_move();
         self.path.push(HistoryEntry::of(board));
         let floor = core::mem::replace(&mut self.pass_floor, self.path.len() - 1);
@@ -575,6 +582,57 @@ impl<C: Clock> NegamaxSearcher<C> {
     /// the positions since the latest pass.
     fn verdict(&self) -> Option<repetition::Repetition> {
         repetition::verdict(&self.path[self.pass_floor..])
+    }
+
+    /// Whether the node being searched is one a pass reached: the top of the
+    /// path is the pass's own entry.
+    fn reached_by_pass(&self) -> bool {
+        self.pass_floor + 1 == self.path.len()
+    }
+
+    /// The network this search reads, or `None` when it evaluates by material.
+    fn network(&self) -> Option<&Nnue> {
+        self.nnue.as_ref().filter(|nnue| nnue.active())
+    }
+
+    fn network_mut(&mut self) -> Option<&mut Nnue> {
+        self.nnue.as_mut().filter(|nnue| nnue.active())
+    }
+
+    fn evaluator(&self) -> Evaluator {
+        match self.network() {
+            Some(_) => Evaluator::Network,
+            None => Evaluator::Material,
+        }
+    }
+
+    /// The static evaluation of `board`, the position at `ply`.
+    fn evaluate(&self, board: &Position, ply: usize) -> Score {
+        match self.network() {
+            Some(nnue) => nnue.evaluate(ply, board),
+            None => eval::evaluate(board),
+        }
+    }
+
+    /// Ahead of `board.do_move(mv)` at `ply`, every time.
+    fn before_move(&mut self, ply: usize, board: &Position, mv: Move) {
+        if let Some(nnue) = self.network_mut() {
+            nnue.before_move(ply, board, mv);
+        }
+    }
+
+    /// Ahead of `board.do_null_move()` at `ply`.
+    fn before_pass(&mut self, ply: usize) {
+        if let Some(nnue) = self.network_mut() {
+            nnue.before_pass(ply);
+        }
+    }
+
+    /// At every node below the root that may evaluate, before it does.
+    fn enter(&mut self, ply: usize, board: &Position) {
+        if let Some(nnue) = self.network_mut() {
+            nnue.enter(ply, board);
+        }
     }
 
     /// Searches one child and negates, dispatching between the interior node
@@ -694,6 +752,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         {
             return hit.score;
         }
+        self.enter(ply, board);
 
         // Whether *this* node's side to move is in check, for the pass, the
         // reduction, the extension and futility below. ⚠️ **Read off the path rather than
@@ -714,24 +773,26 @@ impl<C: Clock> NegamaxSearcher<C> {
         // One static evaluation per node at most, for whichever of the pass
         // and futility asks first.
         let mut evaluation = None;
-        let mut evaluate =
-            |board: &Position| *evaluation.get_or_insert_with(|| eval::evaluate(board));
+        let mut evaluate = |searcher: &Self, board: &Position| {
+            *evaluation.get_or_insert_with(|| searcher.evaluate(board, ply))
+        };
 
         // Before the moves are generated, which is most of what a pass saves.
         // ⚠️ **So it cannot see a position with no legal move**, which is
         // lost in shogi whether or not it is in check.
         let scout = window.beta.get() - window.alpha.get() == 1;
-        if null::may_pass(depth, scout, in_check, window.beta, || evaluate(board)) {
-            // ⚠️ **Asserted rather than refused**: the node after a pass is
-            // on the negated window with the negated evaluation, which falls
-            // short of its beta by a point. That holds of an evaluation that
-            // reads the same from either side of a pass, and an evaluation
-            // with a side-to-move term would need a refusal here instead.
-            debug_assert_ne!(
-                self.pass_floor + 1,
-                self.path.len(),
-                "a pass answered a pass"
-            );
+        let after_pass = self.reached_by_pass();
+        #[cfg(test)]
+        if after_pass
+            && null::may_pass(false, depth, scout, in_check, window.beta, || {
+                evaluate(self, board)
+            })
+        {
+            self.passes_refused += 1;
+        }
+        if null::may_pass(after_pass, depth, scout, in_check, window.beta, || {
+            evaluate(self, board)
+        }) {
             let score = self.pass(board, window, depth, ply, budget);
             if self.stopped {
                 return Score::ZERO;
@@ -793,11 +854,13 @@ impl<C: Clock> NegamaxSearcher<C> {
             let mv = self.buf.get(i);
             let quiet = self.buf.is_quiet(i, quiets_from);
             let bound = if quiet {
-                *futility_bound
-                    .get_or_insert_with(|| futility::bound(depth, in_check, || evaluate(board)))
+                *futility_bound.get_or_insert_with(|| {
+                    futility::bound(depth, self.evaluator(), in_check, || evaluate(self, board))
+                })
             } else {
                 None
             };
+            self.before_move(ply, board, mv);
             let undo = board.do_move(mv);
             // The entry about to be pushed is the *child's*, so its `in_check`
             // is whether `mv` gave check — the other thing the reduction, the
@@ -947,12 +1010,10 @@ impl<C: Clock> NegamaxSearcher<C> {
     /// * A node **not in check** never claims mate, cutoff or not. It only ever
     ///   generates captures, so an empty list means "no capture" and cannot be
     ///   told from "no legal move" — and the stand-pat β cutoff does not even
-    ///   generate. Either way a position that is mate *without* check — legal in
-    ///   shogi, and vanishingly rare — reports material.
+    ///   generate.
     /// * A node **in check** past [`QS_MAX_CHECK_PLIES`] evaluates without
-    ///   generating either, so a real checkmate there reports material too. That
-    ///   is the known lie [`QS_MAX_CHECK_PLIES`]'s own doc admits, and it fires
-    ///   far more often than the first.
+    ///   generating either. That is the known lie [`QS_MAX_CHECK_PLIES`]'s own
+    ///   doc admits, and it fires far more often than the first.
     ///
     /// Both are the depth-zero imprecision narrowed, not removed.
     fn qsearch(
@@ -977,16 +1038,18 @@ impl<C: Clock> NegamaxSearcher<C> {
             return Score::ZERO;
         }
 
+        self.enter(ply, board);
+
         // The same ply bound as `negamax`'s, not one short: both index `pv`
         // with the same counter and must agree where the stack ends. A backstop
         // rather than the working bound.
         if ply >= MAX_PLY {
-            return eval::evaluate(board);
+            return self.evaluate(board, ply);
         }
 
         let in_check = board.in_check();
         if in_check && depth <= -QS_MAX_CHECK_PLIES {
-            return eval::evaluate(board);
+            return self.evaluate(board, ply);
         }
 
         let base;
@@ -1010,7 +1073,7 @@ impl<C: Clock> NegamaxSearcher<C> {
             // false when every legal move is a capture, which is rare enough to
             // live with. It is also why a node not in check never claims mate —
             // it did not generate every move, so it does not know.
-            let stand_pat = eval::evaluate(board);
+            let stand_pat = self.evaluate(board, ply);
             if stand_pat >= window.beta {
                 return stand_pat;
             }
@@ -1028,6 +1091,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         let key = board.key();
         for i in base..self.buf.len() {
             let mv = self.buf.get(i);
+            self.before_move(ply, board, mv);
             let undo = board.do_move(mv);
             // `depth` counts checked plies only, so a capture chain never runs
             // the counter down and terminates on material instead.
@@ -1182,6 +1246,9 @@ impl<C: Clock> Searcher for NegamaxSearcher<C> {
         if self.root_moves.is_empty() {
             return self.finish(job, BestMove::Resign);
         }
+        if let Some(nnue) = &mut self.nnue {
+            nnue.start(&board);
+        }
 
         // Seeded so every path out of the loop has a legal move to report.
         // ⚠️ Which move this is, is shunsai's unspecified generation order —
@@ -1284,6 +1351,12 @@ impl<C: Clock> Searcher for NegamaxSearcher<C> {
     fn set_delivery_margin(&mut self, margin: Duration) {
         self.margin = margin;
     }
+
+    /// ⚠️ **Clears the table**, whose scores another evaluation filed.
+    fn set_network(&mut self, network: Option<Arc<Network>>) {
+        self.nnue = network.map(Nnue::new);
+        self.tt.clear();
+    }
 }
 
 #[cfg(test)]
@@ -1293,6 +1366,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    use rinsai_nnue::testing::{Raw, Rng};
     use shogi_core::{Hand, ToUsi};
 
     use super::*;
@@ -3578,6 +3652,157 @@ mod tests {
         assert_eq!(
             i64::from(DEFAULT_DEPTH),
             field(lines.last().expect("reported something"), "depth")
+        );
+    }
+
+    /// A searcher evaluating with `raw`.
+    fn networked(raw: &Raw) -> NegamaxSearcher {
+        let mut searcher = searcher();
+        searcher.set_network(Some(Arc::new(raw.load())));
+        searcher
+    }
+
+    /// What `searcher` reports searching `args`, without `time` and `nps`, so
+    /// that two searches compare.
+    fn report(searcher: &mut NegamaxSearcher, args: &str, limits: Limits) -> Vec<String> {
+        let sink = Lines::default();
+        let _ = searcher.search(&job(game(args), limits), &sink);
+        sink.take()
+            .iter()
+            .map(|line| {
+                let mut kept = Vec::new();
+                let mut tokens = line.split_whitespace();
+                while let Some(token) = tokens.next() {
+                    if token == "time" || token == "nps" {
+                        tokens.next();
+                    } else {
+                        kept.push(token);
+                    }
+                }
+                kept.join(" ")
+            })
+            .collect()
+    }
+
+    /// Every evaluation a search makes with a network reads the accumulator
+    /// its board refreshes to, including at nodes a pass reached and in
+    /// quiescence, which the counts assert were evaluated at.
+    #[test]
+    fn every_evaluation_reads_the_accumulator_its_board_refreshes_to() {
+        let raw = Raw::random(&mut Rng::new(3), 8, 4, 4);
+        for (args, d) in [("startpos", 5), (DROP_HEAVY_FIXTURE, 4)] {
+            let mut searcher = networked(&raw);
+            searcher.nnue.as_mut().expect("a network").start_audit();
+            let _ = searcher.search(&job(game(args), depth(d)), &SilentSink);
+            let audit = searcher.nnue.as_ref().expect("a network").audit();
+            assert!(audit.evaluations() > 0, "{args}: nothing was evaluated");
+            assert!(
+                audit.after_pass() > 0,
+                "{args}: nothing was evaluated after a pass"
+            );
+            assert!(
+                audit.deepest() > usize::try_from(d).expect("a small depth"),
+                "{args}: nothing was evaluated past the horizon"
+            );
+        }
+    }
+
+    /// A root without both kings is searched by material with a network set,
+    /// exactly as by a searcher without one, and the next root with both
+    /// kings reads the network again: `constant(123)` scores a depth-1 search
+    /// at -123.
+    #[test]
+    fn a_root_without_both_kings_is_searched_by_material() {
+        let args = "sfen 4k4/9/9/9/9/9/9/9/9 b R 1";
+        let mut engine = networked(&Raw::constant(123));
+        assert_eq!(
+            report(&mut engine, args, depth(3)),
+            report(&mut searcher(), args, depth(3))
+        );
+        let lines = report(&mut engine, "startpos", depth(1));
+        let last = lines.last().expect("an iteration finished");
+        assert_eq!(field(last, "cp"), -123, "{last}");
+    }
+
+    /// A network set between searches is read by the next one as if it had
+    /// been the searcher's first, the table emptied of what the last one
+    /// filed; `None` goes back to material.
+    #[test]
+    fn a_new_network_replaces_the_old_one_entirely() {
+        let a = Raw::random(&mut Rng::new(4), 8, 4, 4);
+        let b = Raw::random(&mut Rng::new(5), 8, 4, 4);
+        let mut swapped = networked(&a);
+        let first = report(&mut swapped, "startpos", depth(5));
+        assert!(swapped.tt.hashfull() > 0, "the first search filed nothing");
+        swapped.set_network(Some(Arc::new(b.load())));
+        assert_eq!(swapped.tt.hashfull(), 0, "the table outlived its network");
+
+        let fresh = report(&mut networked(&b), "startpos", depth(5));
+        assert_ne!(first, fresh, "the two networks search alike");
+        assert_eq!(report(&mut swapped, "startpos", depth(5)), fresh);
+
+        swapped.set_network(None);
+        assert_eq!(
+            report(&mut swapped, "startpos", depth(5)),
+            report(&mut searcher(), "startpos", depth(5))
+        );
+    }
+
+    /// A node a pass reached does not pass back under a network, which,
+    /// unlike material, can put both sides of a pass ahead of their betas.
+    /// The assertion is `Nnue::before_pass`'s.
+    ///
+    /// **The network and the depth are load-bearing**: they are where such a
+    /// node would pass back, which the count asserts.
+    ///
+    /// Sabotage: drop `!after_pass` from `null::may_pass`, or keep `pass` from
+    /// raising `pass_floor`, and `Nnue::before_pass`'s assertion fires.
+    #[test]
+    fn a_pass_never_answers_a_pass_under_a_network() {
+        let mut searcher = networked(&Raw::random(&mut Rng::new(3), 2, 2, 2));
+        let _ = searcher.search(&job(game("startpos"), depth(7)), &SilentSink);
+        assert!(
+            searcher.passes_refused > 0,
+            "no node here would have passed back"
+        );
+    }
+
+    /// An evaluation past the band reaches the root at the band's edge, and
+    /// not as a mate or a repetition.
+    #[test]
+    fn an_evaluation_past_the_band_is_reported_inside_it() {
+        let lines = report(
+            &mut networked(&Raw::constant(i32::MAX)),
+            "startpos",
+            depth(1),
+        );
+        let last = lines.last().expect("an iteration finished");
+        assert_eq!(
+            field(last, "cp"),
+            -i64::from((Score::REPETITION - 1).get()),
+            "{last}"
+        );
+    }
+
+    /// Under a network a depth-1 node takes depth 2's futility margin. On two
+    /// lone kings material and `constant(0)` both evaluate everything at
+    /// zero, so the margin is the one difference between the two searches,
+    /// and the network's skips fewer moves. A depth-2 search is the
+    /// shallowest with depth-1 nodes.
+    #[test]
+    fn a_network_skips_fewer_quiet_moves_at_depth_one() {
+        let args = "sfen 4k4/9/9/9/9/9/9/9/4K4 b - 1";
+        let material = report(&mut searcher(), args, depth(2));
+        let network = report(&mut networked(&Raw::constant(0)), args, depth(2));
+        let (material, network) = (
+            material.last().expect("an iteration finished"),
+            network.last().expect("an iteration finished"),
+        );
+        assert_eq!(field(material, "cp"), 0, "{material}");
+        assert_eq!(field(network, "cp"), 0, "{network}");
+        assert!(
+            field(network, "nodes") > field(material, "nodes"),
+            "{network} against {material}"
         );
     }
 }

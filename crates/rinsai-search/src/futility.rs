@@ -6,8 +6,8 @@
 //! and searching it would only prove so. Skipping them is what buys the tree
 //! back.
 //!
-//! ⚠️ **The depth-1 margin of zero rests on three things, and only the first
-//! is tested here.** A quiet move cannot raise the evaluation —
+//! ⚠️ **Under material, the depth-1 margin of zero rests on three things, and
+//! only the first is tested here.** A quiet move cannot raise the evaluation —
 //! `a_quiet_move_never_raises_the_evaluation` goes red the day one can. The
 //! quiescence child stands pat, so it never comes back above the evaluation
 //! the move left — a quiescence that cut on a stored bound below its
@@ -16,26 +16,30 @@
 
 use shogi_core::PieceKind;
 
-use crate::eval;
+use crate::eval::{self, Evaluator};
 use crate::score::{Depth, Score};
 
-/// What a quiet move at a node of `depth` is taken to add to the static
-/// evaluation by the time its search reaches the horizon, or `None` at a
-/// depth that prunes nothing. **The one place that says which depths
+/// What a quiet move at a node of `depth` is taken to add to `evaluator`'s
+/// static evaluation by the time its search reaches the horizon, or `None` at
+/// a depth that prunes nothing. **The one place that says which depths
 /// prune.**
 ///
-/// * **Depth 1: nothing, and that is exact rather than assumed**, on the
-///   module's three conditions. A quiet move that neither checks nor promotes
-///   leaves a material balance where it was, or — a drop — lowers it, since a
-///   piece in hand is worth more than the same piece on the board.
+/// * **Depth 1 under material: nothing, and that is exact rather than
+///   assumed**, on the module's three conditions. A quiet move that neither
+///   checks nor promotes leaves a material balance where it was, or — a drop
+///   — lowers it, since a piece in hand is worth more than the same piece on
+///   the board.
 /// * **Depth 2: a silver won**, board and hand together. The move has one
 ///   reply to get through before quiescence, and a threat it makes good on is
 ///   worth what a capture is worth, which in shogi includes the hand. **A
 ///   starting point and not a measurement.**
-fn margin(depth: Depth) -> Option<i32> {
-    match depth {
-        1 => Some(0),
-        2 => Some(eval::capture_gain(PieceKind::Silver)),
+/// * **Depth 1 under a network: depth 2's margin**, because a network's
+///   evaluation does move with a quiet move, and nothing bounds by how much.
+///   **A starting point and not a measurement.**
+fn margin(depth: Depth, evaluator: Evaluator) -> Option<i32> {
+    match (depth, evaluator) {
+        (1, Evaluator::Material) => Some(0),
+        (1, Evaluator::Network) | (2, _) => Some(eval::capture_gain(PieceKind::Silver)),
         _ => None,
     }
 }
@@ -50,13 +54,14 @@ fn margin(depth: Depth) -> Option<i32> {
 /// not a move it chose to make.
 pub(crate) fn bound(
     depth: Depth,
+    evaluator: Evaluator,
     in_check: bool,
     evaluate: impl FnOnce() -> Score,
 ) -> Option<Score> {
     if in_check {
         return None;
     }
-    margin(depth).map(|margin| evaluate() + margin)
+    margin(depth, evaluator).map(|margin| evaluate() + margin)
 }
 
 /// Whether a quiet move may be skipped at a node whose [`bound`] is `bound`
@@ -85,22 +90,32 @@ mod tests {
     use crate::moves::MoveBuf;
     use crate::negamax::MAX_DEPTH;
 
+    const EVALUATORS: [Evaluator; 2] = [Evaluator::Material, Evaluator::Network];
+
     #[test]
     fn depths_one_and_two_prune_and_no_others_do() {
-        for depth in 0..=MAX_DEPTH {
-            let pruning = depth == 1 || depth == 2;
-            assert_eq!(
-                bound(depth, false, || Score::ZERO).is_some(),
-                pruning,
-                "depth {depth}"
-            );
+        for evaluator in EVALUATORS {
+            for depth in 0..=MAX_DEPTH {
+                let pruning = depth == 1 || depth == 2;
+                assert_eq!(
+                    bound(depth, evaluator, false, || Score::ZERO).is_some(),
+                    pruning,
+                    "{evaluator:?} at depth {depth}"
+                );
+            }
         }
     }
 
     #[test]
     fn a_node_in_check_prunes_nothing() {
-        for depth in 1..=2 {
-            assert_eq!(bound(depth, true, || Score::ZERO), None, "depth {depth}");
+        for evaluator in EVALUATORS {
+            for depth in 1..=2 {
+                assert_eq!(
+                    bound(depth, evaluator, true, || Score::ZERO),
+                    None,
+                    "{evaluator:?} at depth {depth}"
+                );
+            }
         }
     }
 
@@ -108,24 +123,40 @@ mod tests {
     #[test]
     fn a_node_that_prunes_nothing_does_not_evaluate() {
         let unreachable = || -> Score { panic!("evaluated at a node that prunes nothing") };
-        assert_eq!(bound(3, false, unreachable), None);
-        assert_eq!(bound(1, true, unreachable), None);
+        assert_eq!(bound(3, Evaluator::Material, false, unreachable), None);
+        assert_eq!(bound(1, Evaluator::Network, true, unreachable), None);
     }
 
+    /// The network row is the one that would catch a depth-1 margin of zero
+    /// under an evaluation that a quiet move can raise.
     #[test]
     fn the_bound_is_the_evaluation_plus_the_margin() {
-        assert_eq!(bound(1, false, || Score::cp(-300)), Some(Score::cp(-300)));
-        assert_eq!(
-            bound(2, false, || Score::cp(-300)),
-            Some(Score::cp(-300) + eval::capture_gain(PieceKind::Silver))
-        );
+        let silver = eval::capture_gain(PieceKind::Silver);
+        let evaluate = || Score::cp(-300);
+        for (depth, evaluator, margin) in [
+            (1, Evaluator::Material, 0),
+            (1, Evaluator::Network, silver),
+            (2, Evaluator::Material, silver),
+            (2, Evaluator::Network, silver),
+        ] {
+            assert_eq!(
+                bound(depth, evaluator, false, evaluate),
+                Some(Score::cp(-300) + margin),
+                "{evaluator:?} at depth {depth}"
+            );
+        }
     }
 
     /// A node with more depth left gives a quiet move more room to make
     /// something of itself, never less.
     #[test]
     fn the_margin_does_not_shrink_with_depth() {
-        assert!(margin(2) >= margin(1));
+        for evaluator in EVALUATORS {
+            assert!(
+                margin(2, evaluator) >= margin(1, evaluator),
+                "{evaluator:?}"
+            );
+        }
     }
 
     #[test]
