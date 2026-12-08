@@ -229,7 +229,7 @@ mod tests {
     }
 
     /// Sabotage: widen the mate band (`MATE_FLOOR` too low) and an ordinary
-    /// evaluation starts reporting as mate — this is the test that catches it.
+    /// evaluation starts reporting as mate.
     #[test]
     fn ordinary_evaluations_are_not_mates() {
         assert!(!Score::ZERO.is_mate());

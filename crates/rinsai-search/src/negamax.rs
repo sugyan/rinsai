@@ -3325,8 +3325,7 @@ mod tests {
     /// Sabotage: `beta: alpha + 2` fails the width assertion and reddens
     /// [`a_scout_window_leaves_no_exact_score_uncut`] besides. `beta: alpha`
     /// reddens both of those and `the_transposition_move_is_searched_first`
-    /// as well — a window with no width at all cuts every node off on its
-    /// first move.
+    /// as well.
     #[test]
     fn a_scout_is_one_point_wide_from_either_side() {
         // ⚠️ **The mate and repetition rows are the ones the width is least

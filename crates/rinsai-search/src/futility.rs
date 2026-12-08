@@ -189,7 +189,7 @@ mod tests {
     /// from positions with drops on offer and without.
     ///
     /// Sabotage: price a pawn in hand at 85 instead of 115, and this fails on a
-    /// pawn drop from the drop-heavy row. Drop `!is_promoting()` from
+    /// pawn drop from the third row. Drop `!is_promoting()` from
     /// `MoveBuf::is_quiet` and it fails on a promotion from the same row; drop
     /// `index >= quiets_from` and it fails on a capture from the second.
     #[test]
