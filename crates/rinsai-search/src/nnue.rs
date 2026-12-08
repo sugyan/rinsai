@@ -403,9 +403,9 @@ mod tests {
 
     /// Random walks of legal moves and passes that back up and branch again as
     /// the search does, with the accumulator carried by `before_move`,
-    /// `before_pass` and `enter` alone and checked at every ply against one
-    /// refreshed from the board. The coverage assertion says every kind of
-    /// change with arithmetic of its own was made.
+    /// `before_pass` and `enter` alone and checked after every move and pass
+    /// against one refreshed from the board. The coverage assertion says every
+    /// kind of change with arithmetic of its own was made.
     #[test]
     fn an_accumulator_carried_by_moves_is_the_one_its_board_refreshes_to() {
         const FIXTURES: [&str; 3] = [
