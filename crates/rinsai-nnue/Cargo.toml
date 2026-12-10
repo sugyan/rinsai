@@ -21,3 +21,8 @@ shogi_core.workspace = true
 
 [dev-dependencies]
 shogi_usi_parser.workspace = true
+
+# A random 256x2-32-32 network file, for measuring inference throughput.
+[[example]]
+name = "random-network"
+required-features = ["testing"]
