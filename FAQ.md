@@ -588,6 +588,17 @@ grounds: the manifest's shunsai requirement would assert something false, and it
 would keep overriding silently after publication, so the switch we are trying not
 to forget would never go red.
 
+### Why are self-play shards uncompressed, with `zstd` outside the generator?
+
+The Rust `zstd` crates are BSD-3-Clause, and `deny.toml` allows MIT and
+Apache-2.0 only. The trainer is to memory-map fixed-length records, which a
+compressed shard would have to be expanded for anyway. So the generator writes
+plain shards, the external `zstd` compresses them for storage and transfer, and
+the manifest's SHA-256 is of the uncompressed bytes.
+
+**Reopens if** a zstd implementation under MIT or Apache-2.0 appears, or the
+trainer stops reading records in place.
+
 ## Tooling
 
 ### Why is there no prose hook, reviewer agent or `/create-pr` command?
