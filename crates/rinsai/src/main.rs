@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rinsai_search::NegamaxSearcher;
@@ -22,21 +23,30 @@ fn main() -> ExitCode {
                 }
                 return ExitCode::SUCCESS;
             }
-            // `bench [depth]`, the search analogue of perft. It ends the
-            // process, so it can never overlap a session.
+            // `bench [depth] [--eval-file path]`, the search analogue of
+            // perft. It ends the process, so it can never overlap a session.
             Some("bench") => {
-                let depth = match args.next() {
-                    None => rinsai::bench::BENCH_DEPTH,
-                    Some(value) => match value.to_str().and_then(|v| v.parse().ok()) {
-                        Some(depth) => depth,
+                let mut depth = rinsai::bench::BENCH_DEPTH;
+                let mut eval_file = None;
+                while let Some(value) = args.next() {
+                    if value == "--eval-file" {
+                        let Some(path) = args.next() else {
+                            eprintln!("rinsai: bench: --eval-file needs a path");
+                            return ExitCode::FAILURE;
+                        };
+                        eval_file = Some(PathBuf::from(path));
+                        continue;
+                    }
+                    match value.to_str().and_then(|v| v.parse().ok()) {
+                        Some(d) => depth = d,
                         None => {
                             let value = value.to_string_lossy();
                             eprintln!("rinsai: bench: `{value}` is not a depth");
                             return ExitCode::FAILURE;
                         }
-                    },
-                };
-                return if rinsai::bench::run(depth) {
+                    }
+                }
+                return if rinsai::bench::run(depth, eval_file.as_deref()) {
                     ExitCode::SUCCESS
                 } else {
                     ExitCode::FAILURE

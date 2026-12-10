@@ -69,6 +69,19 @@ fn bench_runs_from_the_command_line_and_reports_its_verdict() {
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("no frozen counts"), "{stdout}");
 
+    // A network file that cannot be read fails the bench rather than falling
+    // back to material.
+    let output = engine()
+        .args(["bench", "1", "--eval-file", "/nonexistent/rinsai.nnue"])
+        .output()
+        .expect("the engine runs");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("/nonexistent/rinsai.nnue"),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
     // …and a depth that is not a number is refused rather than guessed at.
     let output = engine()
         .args(["bench", "deep"])
