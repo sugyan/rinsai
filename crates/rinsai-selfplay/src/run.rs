@@ -661,4 +661,39 @@ mod tests {
             assert!(fields[0].ends_with(" 1"), "{line}");
         }
     }
+
+    /// The SHA-256 of one small shard, pinned, so every architecture CI and
+    /// a developer's `cargo test` run on checks that the generator's bytes do
+    /// not depend on the machine.
+    ///
+    /// ⚠️ A failure on every architecture after an intended change to the
+    /// search, the record format or the game loop means re-pin. A failure on
+    /// one architecture only is a determinism bug.
+    ///
+    /// Sabotage: sorting the opening's legal moves by descending code turned
+    /// this red.
+    #[test]
+    fn a_small_shard_has_its_pinned_checksum() {
+        let dir = Scratch::new("pinned");
+        let config = GenConfig {
+            label_depth: 4,
+            max_plies: 40,
+            ..tiny()
+        };
+        let manifest = run(&config, &options(&dir, 0..1, 1)).expect("generates");
+        let bytes = shard_bytes(&dir, 0);
+        assert!(
+            bytes
+                .as_chunks::<RECORD_BYTES>()
+                .0
+                .iter()
+                .any(|r| record::decode(r).expect("decodes").capture),
+            "the shard holds no capture, so it reaches little of the search"
+        );
+        assert_eq!(manifest.shards[0].records, 60);
+        assert_eq!(
+            sha256::hex(&manifest.shards[0].sha256),
+            "53fa7cdf519dd3a527c7f16aab0f607e836d6b35be1948d31513154c9e7aaff3"
+        );
+    }
 }
