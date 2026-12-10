@@ -8,7 +8,9 @@
 use core::fmt;
 use std::sync::Arc;
 
-use rinsai_nnue::{Accumulator, MAX_CHANGED, Network, active_features, board_index, hand_index};
+use rinsai_nnue::{
+    Accumulator, Activations, MAX_CHANGED, Network, active_features, board_index, hand_index,
+};
 use shogi_core::{Color, Move, Piece, PieceKind};
 use shunsai::Position;
 
@@ -32,6 +34,7 @@ pub(crate) struct Nnue {
     network: Arc<Network>,
     /// One per ply, the root's at 0.
     accumulators: Vec<Accumulator>,
+    activations: Activations,
     /// `changes[ply]` took the position at `ply - 1` to the one at `ply`.
     changes: Vec<Change>,
     /// Whether the current search reads the network: both kings stand on its
@@ -54,6 +57,7 @@ impl Nnue {
     pub(crate) fn new(network: Arc<Network>) -> Self {
         Self {
             accumulators: (0..=MAX_PLY).map(|_| Accumulator::new(&network)).collect(),
+            activations: Activations::default(),
             changes: vec![Change::Pass; MAX_PLY + 1],
             network,
             active: false,
@@ -180,10 +184,12 @@ impl Nnue {
 
     /// The network's evaluation of `board`, the position at `ply`, for its
     /// side to move, kept inside the evaluation band.
-    pub(crate) fn evaluate(&self, ply: usize, board: &Position) -> Score {
-        let centipawns = self
-            .network
-            .evaluate(&self.accumulators[ply], board.side_to_move());
+    pub(crate) fn evaluate(&mut self, ply: usize, board: &Position) -> Score {
+        let centipawns = self.network.evaluate(
+            &self.accumulators[ply],
+            board.side_to_move(),
+            &mut self.activations,
+        );
         let score = Score::cp(centipawns).clamp_to_eval();
         #[cfg(test)]
         if let Some(audit) = &self.audit {
@@ -273,7 +279,11 @@ impl Audit {
             nnue.accumulators[ply], reference,
             "the accumulator at ply {ply} is not its board's"
         );
-        let centipawns = nnue.network.evaluate(&reference, board.side_to_move());
+        let centipawns = nnue.network.evaluate(
+            &reference,
+            board.side_to_move(),
+            &mut Activations::default(),
+        );
         assert_eq!(
             score,
             Score::cp(centipawns).clamp_to_eval(),

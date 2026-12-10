@@ -4,6 +4,8 @@
 
 pub(crate) mod scalar;
 
+use crate::network::Activations;
+
 /// The dense layers of a network, as the forward pass reads them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layers<'a> {
@@ -59,9 +61,15 @@ impl Backend {
 
     /// The raw output, before its scale, of `layers` on the side to move's
     /// half `ours` and the other side's `theirs`.
-    pub(crate) fn forward(self, layers: &Layers<'_>, ours: &[i16], theirs: &[i16]) -> i32 {
+    pub(crate) fn forward(
+        self,
+        layers: &Layers<'_>,
+        ours: &[i16],
+        theirs: &[i16],
+        activations: &mut Activations,
+    ) -> i32 {
         match self {
-            Self::Scalar => scalar::forward(layers, ours, theirs),
+            Self::Scalar => scalar::forward(layers, ours, theirs, activations),
         }
     }
 }

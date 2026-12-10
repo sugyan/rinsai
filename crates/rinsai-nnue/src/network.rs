@@ -44,8 +44,7 @@ pub(crate) const ACTIVATION_MAX: u8 = 127;
 pub(crate) const WEIGHT_SHIFT: u32 = 6;
 
 /// The widest accumulator half a file may declare. It keeps a file's length in
-/// `u32`, and with [`MAX_HIDDEN`] it sizes the forward pass's buffers, which
-/// live on the stack.
+/// `u32`, and with [`MAX_HIDDEN`] it sizes [`Activations`].
 pub(crate) const MAX_L1: usize = 2048;
 /// The most outputs either hidden layer may declare.
 pub(crate) const MAX_HIDDEN: usize = 128;
@@ -61,6 +60,31 @@ const fn file_bytes(l1: usize, l2: usize, l3: usize) -> usize {
 
 /// The longest file [`load_network`] accepts.
 pub const MAX_FILE_BYTES: usize = file_bytes(MAX_L1, MAX_HIDDEN, MAX_HIDDEN);
+
+/// The forward pass's working memory, sized for the widest network the loader
+/// accepts, so that an evaluation neither allocates nor zeroes.
+pub struct Activations {
+    /// The clipped side to move's half, then the other side's.
+    pub(crate) input: Box<[u8]>,
+    pub(crate) first: Box<[u8]>,
+    pub(crate) second: Box<[u8]>,
+}
+
+impl Default for Activations {
+    fn default() -> Self {
+        Self {
+            input: vec![0; 2 * MAX_L1].into(),
+            first: vec![0; MAX_HIDDEN].into(),
+            second: vec![0; MAX_HIDDEN].into(),
+        }
+    }
+}
+
+impl fmt::Debug for Activations {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Activations").finish_non_exhaustive()
+    }
+}
 
 /// A network [`load_network`] accepted, and so one whose every sum stays in
 /// range on a position within one shogi set.
@@ -114,12 +138,19 @@ impl Network {
     }
 
     /// The evaluation in centipawns for `side_to_move`, from both halves of
-    /// `accumulator`.
+    /// `accumulator`, worked in `activations`.
     ///
     /// ⚠️ Not clamped: a caller with score bands keeps it out of them itself.
-    pub fn evaluate(&self, accumulator: &Accumulator, side_to_move: Color) -> i32 {
+    pub fn evaluate(
+        &self,
+        accumulator: &Accumulator,
+        side_to_move: Color,
+        activations: &mut Activations,
+    ) -> i32 {
         let (ours, theirs) = accumulator.halves(self, side_to_move);
-        let raw = self.backend.forward(&self.layers(), ours, theirs);
+        let raw = self
+            .backend
+            .forward(&self.layers(), ours, theirs, activations);
         to_centipawns(raw, self.scale)
     }
 
@@ -759,7 +790,11 @@ mod tests {
         for perspective in Color::all() {
             accumulator.refresh(&network, perspective, []);
         }
-        assert_eq!(network.evaluate(&accumulator, Color::Black), 0);
+        let mut activations = Activations::default();
+        assert_eq!(
+            network.evaluate(&accumulator, Color::Black, &mut activations),
+            0
+        );
     }
 
     /// A position and its mirror — turned through 180°, with colours, hands and

@@ -613,8 +613,8 @@ impl<C: Clock> NegamaxSearcher<C> {
     }
 
     /// The static evaluation of `board`, the position at `ply`.
-    fn evaluate(&self, board: &Position, ply: usize) -> Score {
-        match self.network() {
+    fn evaluate(&mut self, board: &Position, ply: usize) -> Score {
+        match self.network_mut() {
             Some(nnue) => nnue.evaluate(ply, board),
             None => eval::evaluate(board),
         }
@@ -778,7 +778,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         // One static evaluation per node at most, for whichever of the pass
         // and futility asks first.
         let mut evaluation = None;
-        let mut evaluate = |searcher: &Self, board: &Position| {
+        let mut evaluate = |searcher: &mut Self, board: &Position| {
             *evaluation.get_or_insert_with(|| searcher.evaluate(board, ply))
         };
 

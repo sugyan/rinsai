@@ -11,12 +11,12 @@ use shogi_core::{Color, Hand, PartialPosition, Piece, Square};
 #[cfg(test)]
 use shogi_usi_parser::FromUsi;
 
-#[cfg(test)]
-use crate::Accumulator;
 use crate::features::INPUT_DIM;
 #[cfg(test)]
 use crate::features::active_features;
 use crate::network::{HALFKP, MAGIC, VERSION};
+#[cfg(test)]
+use crate::{Accumulator, Activations};
 use crate::{Network, load_network};
 
 /// The drop-heavy middlegame ("matsuri").
@@ -48,7 +48,11 @@ pub(crate) fn evaluate(network: &Network, position: &PartialPosition) -> i32 {
     for perspective in Color::all() {
         accumulator.refresh(network, perspective, active(position, perspective));
     }
-    network.evaluate(&accumulator, position.side_to_move())
+    network.evaluate(
+        &accumulator,
+        position.side_to_move(),
+        &mut Activations::default(),
+    )
 }
 
 /// `position` turned through 180°, with the colours, the hands and the side to

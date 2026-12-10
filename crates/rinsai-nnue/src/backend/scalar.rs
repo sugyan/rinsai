@@ -2,7 +2,7 @@
 //! and hands what is left past its last whole vector.
 
 use super::Layers;
-use crate::network::{ACTIVATION_MAX, MAX_HIDDEN, MAX_L1, WEIGHT_SHIFT};
+use crate::network::{ACTIVATION_MAX, Activations, WEIGHT_SHIFT};
 
 /// `out` as `from`, with every one of `removed` taken off and then every one
 /// of `added` put on.
@@ -40,19 +40,21 @@ pub(crate) fn add(out: &mut [i16], column: &[i16]) {
     }
 }
 
-pub(crate) fn forward(layers: &Layers<'_>, ours: &[i16], theirs: &[i16]) -> i32 {
+pub(crate) fn forward(
+    layers: &Layers<'_>,
+    ours: &[i16],
+    theirs: &[i16],
+    activations: &mut Activations,
+) -> i32 {
     let l1 = ours.len();
-    let mut input = [0; 2 * MAX_L1];
-    let input = &mut input[..2 * l1];
+    let input = &mut activations.input[..2 * l1];
     let (front, back) = input.split_at_mut(l1);
     clip(front, ours);
     clip(back, theirs);
 
-    let mut first = [0; MAX_HIDDEN];
-    let first = &mut first[..layers.h1_bias.len()];
+    let first = &mut activations.first[..layers.h1_bias.len()];
     layer(first, layers.h1_bias, layers.h1_weights, input);
-    let mut second = [0; MAX_HIDDEN];
-    let second = &mut second[..layers.h2_bias.len()];
+    let second = &mut activations.second[..layers.h2_bias.len()];
     layer(second, layers.h2_bias, layers.h2_weights, first);
 
     layers.out_bias + dot(layers.out_weights, second)

@@ -139,7 +139,7 @@ mod tests {
     use super::*;
     use crate::backend::scalar;
     use crate::testing::{Raw, Rng, active, position};
-    use crate::{INPUT_DIM, MAX_ACTIVE, board_index};
+    use crate::{Activations, INPUT_DIM, MAX_ACTIVE, board_index};
 
     /// Updating input by input lands where refreshing the new inputs does, over
     /// a long random walk of input sets within [`MAX_ACTIVE`], one view at a
@@ -226,7 +226,7 @@ mod tests {
         let accumulator = Accumulator::new(&Raw::zero(4, 1, 1).load());
         Raw::zero(2, 1, 1)
             .load()
-            .evaluate(&accumulator, Color::Black);
+            .evaluate(&accumulator, Color::Black, &mut Activations::default());
     }
 
     /// An accumulator refreshed with a network of another width panics.
