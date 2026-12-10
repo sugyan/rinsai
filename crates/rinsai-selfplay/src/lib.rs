@@ -7,3 +7,4 @@
 
 pub mod record;
 mod rng;
+mod sha256;
