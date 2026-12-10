@@ -53,12 +53,10 @@ impl Accumulator {
         features: impl IntoIterator<Item = usize>,
     ) {
         let half = self.half_mut(network, perspective);
-        half.copy_from_slice(network.ft_bias());
-        for feature in features {
-            for (value, &weight) in half.iter_mut().zip(network.ft_column(feature)) {
-                *value += weight;
-            }
-        }
+        let columns = features
+            .into_iter()
+            .map(|feature| network.ft_column(feature));
+        network.backend().refresh(half, network.ft_bias(), columns);
     }
 
     /// Takes `perspective`'s half from one position to the next: the columns of

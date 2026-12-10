@@ -8,6 +8,7 @@
 //! The arithmetic is scalar and safe.
 
 mod accumulator;
+mod backend;
 mod features;
 mod network;
 #[cfg(any(test, feature = "testing"))]

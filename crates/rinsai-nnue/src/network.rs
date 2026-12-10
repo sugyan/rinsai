@@ -32,6 +32,7 @@ use std::fmt;
 use shogi_core::Color;
 
 use crate::accumulator::Accumulator;
+use crate::backend::{Backend, Layers};
 use crate::features::{INPUT_DIM, MAX_ACTIVE};
 
 pub(crate) const MAGIC: [u8; 8] = *b"RINSAINN";
@@ -39,15 +40,15 @@ pub(crate) const VERSION: u32 = 1;
 pub(crate) const HALFKP: u32 = 1;
 const HEADER_BYTES: usize = MAGIC.len() + 6 * 4 + 2 * 4;
 
-const ACTIVATION_MAX: u8 = 127;
-const WEIGHT_SHIFT: u32 = 6;
+pub(crate) const ACTIVATION_MAX: u8 = 127;
+pub(crate) const WEIGHT_SHIFT: u32 = 6;
 
 /// The widest accumulator half a file may declare. It keeps a file's length in
 /// `u32`, and with [`MAX_HIDDEN`] it sizes the forward pass's buffers, which
 /// live on the stack.
-const MAX_L1: usize = 2048;
+pub(crate) const MAX_L1: usize = 2048;
 /// The most outputs either hidden layer may declare.
-const MAX_HIDDEN: usize = 128;
+pub(crate) const MAX_HIDDEN: usize = 128;
 
 /// The length of a file whose layers are `l1`, `l2` and `l3` wide.
 const fn file_bytes(l1: usize, l2: usize, l3: usize) -> usize {
@@ -76,6 +77,7 @@ pub struct Network {
     h2_weights: Box<[i8]>,
     out_bias: i32,
     out_weights: Box<[i8]>,
+    backend: Backend,
 }
 
 impl fmt::Debug for Network {
@@ -98,6 +100,10 @@ impl Network {
         &self.ft_bias
     }
 
+    pub(crate) fn backend(&self) -> Backend {
+        self.backend
+    }
+
     /// `feature`'s column of the feature transformer.
     ///
     /// ⚠️ Checked against [`INPUT_DIM`] in every build, before the multiply,
@@ -113,20 +119,19 @@ impl Network {
     /// ⚠️ Not clamped: a caller with score bands keeps it out of them itself.
     pub fn evaluate(&self, accumulator: &Accumulator, side_to_move: Color) -> i32 {
         let (ours, theirs) = accumulator.halves(self, side_to_move);
-        let mut input = [0; 2 * MAX_L1];
-        let input = &mut input[..2 * self.l1];
-        let (front, back) = input.split_at_mut(self.l1);
-        clip(front, ours);
-        clip(back, theirs);
+        let raw = self.backend.forward(&self.layers(), ours, theirs);
+        to_centipawns(raw, self.scale)
+    }
 
-        let mut first = [0; MAX_HIDDEN];
-        let first = &mut first[..self.l2];
-        layer(first, &self.h1_bias, &self.h1_weights, input);
-        let mut second = [0; MAX_HIDDEN];
-        let second = &mut second[..self.l3];
-        layer(second, &self.h2_bias, &self.h2_weights, first);
-
-        to_centipawns(self.out_bias + dot(&self.out_weights, second), self.scale)
+    fn layers(&self) -> Layers<'_> {
+        Layers {
+            h1_bias: &self.h1_bias,
+            h1_weights: &self.h1_weights,
+            h2_bias: &self.h2_bias,
+            h2_weights: &self.h2_weights,
+            out_bias: self.out_bias,
+            out_weights: &self.out_weights,
+        }
     }
 
     fn check_bounds(&self) -> Result<(), LoadError> {
@@ -174,29 +179,6 @@ impl Network {
 fn reach(bias: i32, row: &[i8]) -> i64 {
     let weights: i64 = row.iter().map(|&weight| i64::from(weight).abs()).sum();
     i64::from(bias).abs() + weights * i64::from(ACTIVATION_MAX)
-}
-
-fn clip(out: &mut [u8], values: &[i16]) {
-    for (out, &value) in out.iter_mut().zip(values) {
-        *out = value.clamp(0, i16::from(ACTIVATION_MAX)) as u8;
-    }
-}
-
-/// A hidden layer: each output is its bias plus its row against `input`,
-/// shifted back and clipped.
-fn layer(out: &mut [u8], bias: &[i32], weights: &[i8], input: &[u8]) {
-    let rows = weights.chunks_exact(input.len());
-    for ((out, &bias), row) in out.iter_mut().zip(bias).zip(rows) {
-        let sum = bias + dot(row, input);
-        *out = (sum >> WEIGHT_SHIFT).clamp(0, i32::from(ACTIVATION_MAX)) as u8;
-    }
-}
-
-fn dot(row: &[i8], input: &[u8]) -> i32 {
-    row.iter()
-        .zip(input)
-        .map(|(&weight, &x)| i32::from(weight) * i32::from(x))
-        .sum()
 }
 
 /// `raw` output units in centipawns.
@@ -259,6 +241,7 @@ pub fn load_network(bytes: &[u8]) -> Result<Network, LoadError> {
         h2_weights: input.i8s(l3 * l2)?,
         out_bias: input.i32()?,
         out_weights: input.i8s(l3)?,
+        backend: Backend::detect(),
     };
     network.check_bounds()?;
     Ok(network)
@@ -401,6 +384,7 @@ mod tests {
     use shogi_core::{Piece, PieceKind, Square};
 
     use super::*;
+    use crate::backend::scalar::{clip, layer};
     use crate::board_index;
     use crate::testing::{MATSURI, MAX_MOVES, Raw, Rng, evaluate, mirror, position};
 
@@ -769,6 +753,7 @@ mod tests {
             h2_weights: vec![0; MAX_HIDDEN * MAX_HIDDEN].into(),
             out_bias: 0,
             out_weights: vec![0; MAX_HIDDEN].into(),
+            backend: Backend::detect(),
         };
         let mut accumulator = Accumulator::new(&network);
         for perspective in Color::all() {
