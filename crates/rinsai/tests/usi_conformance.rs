@@ -11,7 +11,7 @@
 //!    "Did `go infinite` reach the search as `infinite`?" becomes a value
 //!    assertion rather than a timing one. ⚠️ They do *not* cover whether the
 //!    searcher **honours** `infinite` — `CapturingSearcher` blocks on its own
-//!    flag and never reads `limits` — which is tested in `rinsai-search`.
+//!    flag — which is tested in `rinsai-search`.
 //!
 //! Which move the engine chose is *never* asserted: shunsai's public
 //! documentation says nothing about generation order, so naming a move here
@@ -344,9 +344,9 @@ fn every_go_field_reaches_the_search() {
 
 /// This asserts that `go infinite` *reaches the searcher* and that exactly
 /// one `bestmove` comes back — not that the searcher honours it. `drive`
-/// injects [`CapturingSearcher`], which blocks on its own flag and never reads
-/// `limits`, so deleting the wait loop from `NegamaxSearcher::finish` leaves
-/// this green; the test that goes red is
+/// injects [`CapturingSearcher`], which blocks on its own flag, so deleting the
+/// wait loop from `NegamaxSearcher::finish` leaves this green; the test that
+/// goes red is
 /// `negamax::tests::go_infinite_waits_for_stop_even_with_nothing_to_search`.
 #[test]
 fn go_infinite_waits_for_stop() {
