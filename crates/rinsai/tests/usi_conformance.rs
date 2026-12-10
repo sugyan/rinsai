@@ -553,8 +553,8 @@ fn an_eval_file_reaches_the_searcher_at_the_isready_after_each_setoption() {
 /// `readyok`, and leaves the searcher's network as it was; the next `isready`
 /// tries it again.
 ///
-/// Sabotage: clear `eval_file_unsent` before loading and the retry at the bare
-/// `isready` goes unreported.
+/// Sabotage: clear `eval_file_unsent` before loading and the bare `isready`
+/// reports nothing.
 #[test]
 fn an_eval_file_that_cannot_be_read_is_reported_and_reaches_nobody() {
     let one = network_file("usi-conformance-unread-1.nnue", &Raw::constant(1));
