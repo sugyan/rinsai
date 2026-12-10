@@ -95,9 +95,26 @@ jobs:
             exit 1
           }
 
-  # `rust-version = "1.88"` is only true if something checks it.
+  # rinsai-nnue's NEON backend compiles only here, so this is the one place it
+  # is linted and tested against the scalar code.
+  aarch64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked
+
+  # `rust-version = "1.88"` is only true if something checks it, on each
+  # vector backend.
   msrv:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88.0

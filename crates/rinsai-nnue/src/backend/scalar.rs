@@ -1,6 +1,13 @@
 //! The reference arithmetic, which every other backend reproduces bit for bit
 //! and hands what is left past its last whole vector.
 
+// Where NEON is part of the target, the whole operations serve only the
+// parity tests.
+#![cfg_attr(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    allow(dead_code)
+)]
+
 use super::Layers;
 use crate::network::{ACTIVATION_MAX, Activations, WEIGHT_SHIFT};
 

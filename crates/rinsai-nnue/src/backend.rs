@@ -4,10 +4,15 @@
 
 // The vector backends' unsafe is of two kinds: loads and stores through a
 // pointer to one vector's worth of a slice, and the AVX2 kernels' entry from
-// code compiled without the feature, behind a proof it was detected.
+// code compiled without the feature, behind a proof it was detected; and on
+// NEON, which every target its module compiles for has, the intrinsics
+// themselves, which a function must name the feature to call safely.
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod avx2;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[allow(unsafe_code)]
+mod neon;
 pub(crate) mod scalar;
 
 use crate::accumulator::MAX_CHANGED;
@@ -31,19 +36,29 @@ pub(crate) struct Layers<'a> {
 /// loaded.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Backend {
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
     Scalar,
     #[cfg(target_arch = "x86_64")]
     Avx2(avx2::Avx2),
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    Neon,
 }
 
 impl Backend {
     /// The widest backend this machine runs.
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
     pub(crate) fn detect() -> Self {
         #[cfg(target_arch = "x86_64")]
         if let Some(avx2) = avx2::Avx2::detect() {
             return Self::Avx2(avx2);
         }
         Self::Scalar
+    }
+
+    /// The widest backend this machine runs.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    pub(crate) fn detect() -> Self {
+        Self::Neon
     }
 
     /// `out` as `from`, with every one of `removed` taken off and every one of
@@ -56,9 +71,12 @@ impl Backend {
         added: &[&[i16]],
     ) {
         match self {
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
             Self::Scalar => scalar::update(out, from, removed, added),
             #[cfg(target_arch = "x86_64")]
             Self::Avx2(avx2) => avx2.update(out, from, removed, added),
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            Self::Neon => neon::update(out, from, removed, added),
         }
     }
 
@@ -70,9 +88,12 @@ impl Backend {
         columns: impl Iterator<Item = &'a [i16]>,
     ) {
         match self {
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
             Self::Scalar => scalar::refresh(out, bias, columns),
             #[cfg(target_arch = "x86_64")]
             Self::Avx2(avx2) => avx2.refresh(out, bias, columns),
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            Self::Neon => neon::refresh(out, bias, columns),
         }
     }
 
@@ -86,15 +107,24 @@ impl Backend {
         activations: &mut Activations,
     ) -> i32 {
         match self {
+            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
             Self::Scalar => scalar::forward(layers, ours, theirs, activations),
             #[cfg(target_arch = "x86_64")]
             Self::Avx2(avx2) => avx2.forward(layers, ours, theirs, activations),
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            Self::Neon => neon::forward(layers, ours, theirs, activations),
         }
     }
 }
 
 /// Each of `columns` from `start` on, for a vector kernel's scalar tail.
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )),
+    allow(dead_code)
+)]
 fn tails<'a>(columns: &[&'a [i16]], start: usize) -> [&'a [i16]; MAX_CHANGED] {
     let mut tails = [&[][..]; MAX_CHANGED];
     for (tail, column) in tails.iter_mut().zip(columns) {
@@ -103,22 +133,78 @@ fn tails<'a>(columns: &[&'a [i16]], start: usize) -> [&'a [i16]; MAX_CHANGED] {
     tails
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )
+))]
 mod tests {
     use super::*;
     use crate::MAX_ACTIVE;
     use crate::network::{ACTIVATION_MAX, MAX_HIDDEN, MAX_L1};
     use crate::testing::{Rng, SIMD_SHAPE};
 
+    #[cfg(target_arch = "x86_64")]
     use avx2::{I16_LANES, U8_LANES};
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    use neon::{I16_LANES, U8_LANES};
 
     /// The vector kernels of the backend this machine detected.
+    #[cfg(target_arch = "x86_64")]
     fn vector() -> avx2::Avx2 {
         match Backend::detect() {
             Backend::Avx2(avx2) => avx2,
             Backend::Scalar => panic!(
                 "this x86_64 machine has no AVX2: the parity tests would compare the scalar code with itself"
             ),
+        }
+    }
+
+    /// The vector kernels of the backend this machine detected.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    fn vector() -> Neon {
+        let Backend::Neon = Backend::detect();
+        Neon
+    }
+
+    /// NEON's kernels, called as [`avx2::Avx2`]'s are.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[derive(Clone, Copy)]
+    struct Neon;
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    impl Neon {
+        fn update(self, out: &mut [i16], from: &[i16], removed: &[&[i16]], added: &[&[i16]]) {
+            neon::update(out, from, removed, added);
+        }
+
+        fn refresh<'a>(
+            self,
+            out: &mut [i16],
+            bias: &[i16],
+            columns: impl Iterator<Item = &'a [i16]>,
+        ) {
+            neon::refresh(out, bias, columns);
+        }
+
+        fn forward(
+            self,
+            layers: &Layers<'_>,
+            ours: &[i16],
+            theirs: &[i16],
+            activations: &mut Activations,
+        ) -> i32 {
+            neon::forward(layers, ours, theirs, activations)
+        }
+
+        fn clip(self, out: &mut [u8], values: &[i16]) {
+            neon::clip(out, values);
+        }
+
+        fn dot(self, row: &[i8], input: &[u8]) -> i32 {
+            neon::dot(row, input)
         }
     }
 
