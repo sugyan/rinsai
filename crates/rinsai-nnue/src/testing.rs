@@ -19,6 +19,10 @@ use crate::network::{HALFKP, MAGIC, VERSION};
 use crate::{Accumulator, Activations};
 use crate::{Network, load_network};
 
+/// A network shape, `(l1, l2, l3)`, on which every vector kernel has a whole
+/// vector and a tail on both vector backends.
+pub const SIMD_SHAPE: (usize, usize, usize) = (36, 33, 33);
+
 /// The drop-heavy middlegame ("matsuri").
 #[cfg(test)]
 pub(crate) const MATSURI: &str =

@@ -344,7 +344,7 @@ fn reference(network: &Network, board: &Position) -> Accumulator {
 mod tests {
     use core::ops::ControlFlow;
 
-    use rinsai_nnue::testing::{Raw, Rng};
+    use rinsai_nnue::testing::{Raw, Rng, SIMD_SHAPE};
     use shogi_core::PartialPosition;
     use shogi_usi_parser::FromUsi;
 
@@ -430,7 +430,8 @@ mod tests {
             "sfen l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1",
             "sfen 9/9/3p1p3/4k4/3P1P3/9/9/4K4/9 b GSgs 1",
         ];
-        let network = Arc::new(Raw::random(&mut Rng::new(1), 8, 4, 4).load());
+        let (l1, l2, l3) = SIMD_SHAPE;
+        let network = Arc::new(Raw::random(&mut Rng::new(1), l1, l2, l3).load());
         let mut nnue = Nnue::new(Arc::clone(&network));
         let mut rng = Rng::new(2);
         let mut coverage = Coverage::default();

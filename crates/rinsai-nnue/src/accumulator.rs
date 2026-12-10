@@ -138,7 +138,7 @@ mod tests {
 
     use super::*;
     use crate::backend::scalar;
-    use crate::testing::{Raw, Rng, active, position};
+    use crate::testing::{Raw, Rng, SIMD_SHAPE, active, position};
     use crate::{Activations, INPUT_DIM, MAX_ACTIVE, board_index};
 
     /// Updating input by input lands where refreshing the new inputs does, over
@@ -151,7 +151,8 @@ mod tests {
     #[test]
     fn an_update_lands_where_a_refresh_does() {
         let mut rng = Rng::new(0x5EED_0003);
-        let network = Raw::random(&mut rng, 16, 4, 4).load();
+        let (l1, l2, l3) = SIMD_SHAPE;
+        let network = Raw::random(&mut rng, l1, l2, l3).load();
         let mut inputs: [Vec<usize>; 2] = Default::default();
         let mut updated = Accumulator::new(&network);
         let mut refreshed = Accumulator::new(&network);

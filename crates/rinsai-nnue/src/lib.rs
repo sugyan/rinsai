@@ -4,8 +4,6 @@
 //! Callers: `rinsai-search`'s evaluation, and `rinsai`'s reading of a network
 //! file. What is here is arithmetic on one network and one position — no game
 //! history, and no `shunsai`.
-//!
-//! The arithmetic is scalar and safe.
 
 mod accumulator;
 mod backend;

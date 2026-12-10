@@ -2,8 +2,15 @@
 //! instruction set this machine has, every backend bit-exact with
 //! [`scalar`]'s.
 
+// The vector backends' unsafe is of two kinds: loads and stores through a
+// pointer to one vector's worth of a slice, and the AVX2 kernels' entry from
+// code compiled without the feature, behind a proof it was detected.
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2;
 pub(crate) mod scalar;
 
+use crate::accumulator::MAX_CHANGED;
 use crate::network::Activations;
 
 /// The dense layers of a network, as the forward pass reads them.
@@ -25,11 +32,17 @@ pub(crate) struct Layers<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Backend {
     Scalar,
+    #[cfg(target_arch = "x86_64")]
+    Avx2(avx2::Avx2),
 }
 
 impl Backend {
     /// The widest backend this machine runs.
     pub(crate) fn detect() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(avx2) = avx2::Avx2::detect() {
+            return Self::Avx2(avx2);
+        }
         Self::Scalar
     }
 
@@ -44,6 +57,8 @@ impl Backend {
     ) {
         match self {
             Self::Scalar => scalar::update(out, from, removed, added),
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(avx2) => avx2.update(out, from, removed, added),
         }
     }
 
@@ -56,6 +71,8 @@ impl Backend {
     ) {
         match self {
             Self::Scalar => scalar::refresh(out, bias, columns),
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(avx2) => avx2.refresh(out, bias, columns),
         }
     }
 
@@ -70,6 +87,265 @@ impl Backend {
     ) -> i32 {
         match self {
             Self::Scalar => scalar::forward(layers, ours, theirs, activations),
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(avx2) => avx2.forward(layers, ours, theirs, activations),
+        }
+    }
+}
+
+/// Each of `columns` from `start` on, for a vector kernel's scalar tail.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn tails<'a>(columns: &[&'a [i16]], start: usize) -> [&'a [i16]; MAX_CHANGED] {
+    let mut tails = [&[][..]; MAX_CHANGED];
+    for (tail, column) in tails.iter_mut().zip(columns) {
+        *tail = &column[start..];
+    }
+    tails
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::MAX_ACTIVE;
+    use crate::network::{ACTIVATION_MAX, MAX_HIDDEN, MAX_L1};
+    use crate::testing::{Rng, SIMD_SHAPE};
+
+    use avx2::{I16_LANES, U8_LANES};
+
+    /// The vector kernels of the backend this machine detected.
+    fn vector() -> avx2::Avx2 {
+        match Backend::detect() {
+            Backend::Avx2(avx2) => avx2,
+            Backend::Scalar => panic!(
+                "this x86_64 machine has no AVX2: the parity tests would compare the scalar code with itself"
+            ),
+        }
+    }
+
+    /// Asserts that one of `widths` is two whole vectors of `lanes` and a tail.
+    fn assert_covers(widths: &[usize], lanes: usize) {
+        assert!(
+            widths.iter().any(|&w| w > 2 * lanes && w % lanes != 0),
+            "no width of {widths:?} is two vectors of {lanes} lanes and a tail"
+        );
+    }
+
+    fn values<T: TryFrom<i32>>(rng: &mut Rng, n: usize, low: i32, high: i32) -> Vec<T> {
+        (0..n)
+            .map(|_| {
+                T::try_from(rng.between(low, high))
+                    .unwrap_or_else(|_| unreachable!("the range fits the type"))
+            })
+            .collect()
+    }
+
+    const ACCUMULATOR_WIDTHS: [usize; 11] = [1, 7, 8, 9, 15, 16, 17, 33, 36, 256, 257];
+
+    /// [`SIMD_SHAPE`] gives every kernel a whole vector and a tail: the
+    /// accumulator's update and refresh, each half's clip, and each layer's
+    /// dot product.
+    #[test]
+    fn the_simd_shape_has_a_vector_and_a_tail_in_every_kernel() {
+        let (l1, l2, l3) = SIMD_SHAPE;
+        for (width, lanes) in [
+            (l1, I16_LANES),
+            (l1, U8_LANES),
+            (2 * l1, U8_LANES),
+            (l2, U8_LANES),
+            (l3, U8_LANES),
+        ] {
+            assert!(
+                width > lanes && width % lanes != 0,
+                "{width} wide on {lanes} lanes"
+            );
+        }
+    }
+
+    /// An update, with zero to [`MAX_CHANGED`] columns either way, matches the
+    /// scalar code's at every width, and writes every output; and so does a
+    /// refresh of zero to [`MAX_ACTIVE`] columns. The update is also tried at
+    /// the accumulator's bound.
+    #[test]
+    fn an_update_and_a_refresh_match_the_scalar_code() {
+        let vector = vector();
+        assert_covers(&ACCUMULATOR_WIDTHS, I16_LANES);
+        let mut rng = Rng::new(0x5EED_1001);
+        for width in ACCUMULATOR_WIDTHS {
+            for _ in 0..20 {
+                let from: Vec<i16> = values(&mut rng, width, -8192, 8191);
+                let columns: Vec<Vec<i16>> = (0..2 * MAX_CHANGED)
+                    .map(|_| values(&mut rng, width, -4096, 4095))
+                    .collect();
+                let columns: Vec<&[i16]> = columns.iter().map(Vec::as_slice).collect();
+                for removing in 0..=MAX_CHANGED {
+                    for adding in 0..=MAX_CHANGED {
+                        let removed = &columns[..removing];
+                        let added = &columns[MAX_CHANGED..][..adding];
+                        let mut expected = vec![0; width];
+                        scalar::update(&mut expected, &from, removed, added);
+                        let mut got: Vec<i16> = values(&mut rng, width, -32768, 32767);
+                        vector.update(&mut got, &from, removed, added);
+                        assert_eq!(got, expected, "{width} wide, -{removing} +{adding}");
+                    }
+                }
+
+                let bias: Vec<i16> = values(&mut rng, width, -100, 100);
+                let columns: Vec<Vec<i16>> = (0..MAX_ACTIVE)
+                    .map(|_| values(&mut rng, width, -800, 800))
+                    .collect();
+                for count in [0, 1, rng.below(MAX_ACTIVE + 1), MAX_ACTIVE] {
+                    let columns = columns[..count].iter().map(Vec::as_slice);
+                    let mut expected = vec![0; width];
+                    scalar::refresh(&mut expected, &bias, columns.clone());
+                    let mut got: Vec<i16> = values(&mut rng, width, -32768, 32767);
+                    vector.refresh(&mut got, &bias, columns);
+                    assert_eq!(got, expected, "{width} wide, {count} columns");
+                }
+            }
+
+            let full = vec![i16::MAX; width];
+            let pawn = vec![862; width];
+            let mut got = vec![0; width];
+            vector.update(&mut got, &full, &[&pawn], &[&pawn]);
+            assert_eq!(got, full, "{width} wide, at the bound");
+        }
+    }
+
+    /// A clip matches the scalar code's over the whole `i16` range, with the
+    /// values either side of each end, and of 255, in every lane.
+    #[test]
+    fn a_clip_matches_the_scalar_code() {
+        let vector = vector();
+        const WIDTHS: [usize; 12] = [1, 15, 16, 17, 31, 32, 33, 36, 64, 65, 256, 257];
+        assert_covers(&WIDTHS, U8_LANES);
+        let edges = [
+            i16::MIN,
+            -1,
+            0,
+            1,
+            i16::from(ACTIVATION_MAX),
+            i16::from(ACTIVATION_MAX) + 1,
+            255,
+            256,
+            i16::MAX,
+        ];
+        let mut rng = Rng::new(0x5EED_1002);
+        for width in WIDTHS {
+            let mut inputs: Vec<Vec<i16>> = (0..20)
+                .map(|_| values(&mut rng, width, -32768, 32767))
+                .collect();
+            inputs.extend((0..edges.len()).map(|offset| {
+                (0..width)
+                    .map(|i| edges[(i + offset) % edges.len()])
+                    .collect()
+            }));
+            for values in inputs {
+                let mut expected = vec![0; width];
+                scalar::clip(&mut expected, &values);
+                let mut got = vec![0xAA; width];
+                vector.clip(&mut got, &values);
+                assert_eq!(got, expected, "{width} wide, {values:?}");
+            }
+        }
+    }
+
+    /// A dot product matches the scalar code's at every width, including
+    /// at the widest input with every input at its ceiling against weights
+    /// all at either end of `i8`, where a pair of products is nearest to
+    /// saturating.
+    #[test]
+    fn a_dot_product_matches_the_scalar_code() {
+        let vector = vector();
+        const WIDTHS: [usize; 10] = [1, 15, 16, 17, 31, 32, 33, 72, 512, 4096];
+        assert_covers(&WIDTHS, U8_LANES);
+        let mut rng = Rng::new(0x5EED_1003);
+        for width in WIDTHS {
+            for _ in 0..20 {
+                let row: Vec<i8> = values(&mut rng, width, -128, 127);
+                let input: Vec<u8> = values(&mut rng, width, 0, i32::from(ACTIVATION_MAX));
+                assert_eq!(
+                    vector.dot(&row, &input),
+                    scalar::dot(&row, &input),
+                    "{width} wide"
+                );
+            }
+        }
+        let input = vec![ACTIVATION_MAX; 4096];
+        for weight in [i8::MIN, i8::MAX] {
+            let row = vec![weight; 4096];
+            let expected = scalar::dot(&row, &input);
+            assert_eq!(
+                expected,
+                4096 * i32::from(ACTIVATION_MAX) * i32::from(weight)
+            );
+            assert_eq!(vector.dot(&row, &input), expected, "weights at {weight}");
+        }
+    }
+
+    /// A forward pass matches the scalar code's, output and every activation,
+    /// on random layers of each shape, among them the widest the loader
+    /// takes. Each layer of each shape has an activation strictly between its
+    /// clip's ends, so a clip that cut everything would not pass.
+    #[test]
+    fn a_forward_pass_matches_the_scalar_code() {
+        let vector = vector();
+        let mut rng = Rng::new(0x5EED_1004);
+        for (l1, l2, l3) in [
+            (256, 32, 32),
+            SIMD_SHAPE,
+            (1, 1, 1),
+            (MAX_L1, MAX_HIDDEN, MAX_HIDDEN),
+        ] {
+            let mut inside = [false; 3];
+            for _ in 0..8 {
+                let ours: Vec<i16> = values(&mut rng, l1, -64, 191);
+                let theirs: Vec<i16> = values(&mut rng, l1, -64, 191);
+                // Spread so that a sum over the layer's inputs lands near the
+                // clip's range rather than far past it.
+                let spread = |inputs: usize| (64 / inputs.isqrt().max(1)).max(1) as i32;
+                let h1_weights: Vec<i8> =
+                    values(&mut rng, l2 * 2 * l1, -spread(2 * l1), spread(2 * l1));
+                let h2_weights: Vec<i8> = values(&mut rng, l3 * l2, -spread(l2), spread(l2));
+                let h1_bias: Vec<i32> = values(&mut rng, l2, 0, 8192);
+                let h2_bias: Vec<i32> = values(&mut rng, l3, 0, 8192);
+                let out_weights: Vec<i8> = values(&mut rng, l3, -128, 127);
+                let layers = Layers {
+                    h1_bias: &h1_bias,
+                    h1_weights: &h1_weights,
+                    h2_bias: &h2_bias,
+                    h2_weights: &h2_weights,
+                    out_bias: rng.between(-1000, 1000),
+                    out_weights: &out_weights,
+                };
+
+                let mut expected = Activations::default();
+                let raw = scalar::forward(&layers, &ours, &theirs, &mut expected);
+                let activations = [
+                    &expected.input[..2 * l1],
+                    &expected.first[..l2],
+                    &expected.second[..l3],
+                ];
+                for (inside, layer) in inside.iter_mut().zip(activations) {
+                    *inside |= layer.iter().any(|&v| 0 < v && v < ACTIVATION_MAX);
+                }
+
+                let mut got = Activations::default();
+                got.input.fill(0xAA);
+                got.first.fill(0xAA);
+                got.second.fill(0xAA);
+                assert_eq!(
+                    vector.forward(&layers, &ours, &theirs, &mut got),
+                    raw,
+                    "{l1}"
+                );
+                assert_eq!(got.input[..2 * l1], expected.input[..2 * l1], "{l1}");
+                assert_eq!(got.first[..l2], expected.first[..l2], "{l1}");
+                assert_eq!(got.second[..l3], expected.second[..l3], "{l1}");
+            }
+            assert_eq!(
+                inside, [true; 3],
+                "{l1}: a layer with every activation clipped"
+            );
         }
     }
 }

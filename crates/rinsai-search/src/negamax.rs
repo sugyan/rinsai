@@ -1369,7 +1369,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use rinsai_nnue::testing::{Raw, Rng};
+    use rinsai_nnue::testing::{Raw, Rng, SIMD_SHAPE};
     use shogi_core::{Hand, ToUsi};
 
     use super::*;
@@ -3686,7 +3686,8 @@ mod tests {
     /// evaluated at.
     #[test]
     fn every_evaluation_reads_the_accumulator_its_board_refreshes_to() {
-        let raw = Raw::random(&mut Rng::new(3), 8, 4, 4);
+        let (l1, l2, l3) = SIMD_SHAPE;
+        let raw = Raw::random(&mut Rng::new(8), l1, l2, l3);
         for (args, d) in [("startpos", 5), (DROP_HEAVY_FIXTURE, 4)] {
             let mut searcher = networked(&raw);
             searcher.nnue.as_mut().expect("a network").start_audit();
