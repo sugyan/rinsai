@@ -17,8 +17,10 @@ workspace = true
 shunsai.workspace = true
 shogi_core.workspace = true
 shogi_usi_parser.workspace = true
+rinsai-nnue.workspace = true
 
 [dev-dependencies]
+rinsai-nnue = { workspace = true, features = ["testing"] }
 # The independent implementation of the repetition and declaration rules; the
 # differential tests in src/repetition.rs and src/declaration.rs hold each pair
 # in agreement.

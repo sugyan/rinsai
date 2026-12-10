@@ -105,6 +105,8 @@ pub(crate) struct Table {
     /// Already shifted clear of the bits [`Bound`] owns, so it can be compared
     /// against a slot's `age_bound & !Bound::MASK` directly.
     generation: u8,
+    /// Set by [`Self::mark_stale`].
+    stale: bool,
 }
 
 impl fmt::Debug for Table {
@@ -114,6 +116,7 @@ impl fmt::Debug for Table {
         f.debug_struct("Table")
             .field("entries", &self.entries.len())
             .field("generation", &self.generation)
+            .field("stale", &self.stale)
             .finish_non_exhaustive()
     }
 }
@@ -127,6 +130,7 @@ impl Table {
             entries,
             mask: len - 1,
             generation: 0,
+            stale: false,
         }
     }
 
@@ -186,6 +190,7 @@ impl Table {
         self.entries = entries;
         self.mask = len - 1;
         self.generation = 0;
+        self.stale = false;
     }
 
     /// Empties every slot. Called on `usinewgame`, where positions from the
@@ -193,12 +198,24 @@ impl Table {
     pub(crate) fn clear(&mut self) {
         self.entries.fill(Entry::default());
         self.generation = 0;
+        self.stale = false;
+    }
+
+    /// Has the next [`Self::new_search`] empty the table, unless a
+    /// [`Self::clear`] or [`Self::resize`] empties it first: for entries
+    /// another evaluation filed.
+    pub(crate) fn mark_stale(&mut self) {
+        self.stale = true;
     }
 
     /// Marks the start of a search, so that entries from earlier ones become
     /// the first candidates for replacement without being erased — they are
-    /// still facts about their positions, and still worth a hit.
+    /// still facts about their positions, and still worth a hit — unless
+    /// [`Self::mark_stale`] asked for the table to be emptied.
     pub(crate) fn new_search(&mut self) {
+        if self.stale {
+            self.clear();
+        }
         self.generation = self.generation.wrapping_add(GENERATION_STEP);
     }
 
@@ -561,6 +578,43 @@ mod tests {
             tt.resize(mb);
             assert!(tt.probe(5, 0).is_none(), "survived a resize to {mb} MiB");
             assert_eq!(tt.entries.len(), Table::entries_for_mb(mb));
+        }
+    }
+
+    /// A stale table still answers probes until the next search begins, and
+    /// that search begins on an empty one.
+    ///
+    /// Sabotage: drop the stale clear from `new_search` and the second
+    /// assertion fails.
+    #[test]
+    fn a_stale_table_is_emptied_by_the_next_search_and_not_before() {
+        let mut tt = table();
+        tt.new_search();
+        tt.store(5, 0, 3, Bound::Exact, Score::ZERO, None);
+        tt.mark_stale();
+        assert!(tt.probe(5, 0).is_some(), "emptied when marked");
+        tt.new_search();
+        assert!(tt.probe(5, 0).is_none(), "outlived the next search's start");
+    }
+
+    /// Emptying a stale table another way takes the mark with it, so the next
+    /// search keeps what was filed after.
+    ///
+    /// Sabotage: keep the mark through `clear` and the first row fails; keep it
+    /// through `resize`'s reallocating branch and the last row fails.
+    #[test]
+    fn clearing_or_resizing_a_stale_table_unmarks_it() {
+        for (how, empty) in [
+            ("a clear", Table::clear as fn(&mut Table)),
+            ("a resize to the same size", |tt| tt.resize(1)),
+            ("a resize to another size", |tt| tt.resize(2)),
+        ] {
+            let mut tt = table();
+            tt.mark_stale();
+            empty(&mut tt);
+            tt.store(5, 0, 3, Bound::Exact, Score::ZERO, None);
+            tt.new_search();
+            assert!(tt.probe(5, 0).is_some(), "still stale after {how}");
         }
     }
 

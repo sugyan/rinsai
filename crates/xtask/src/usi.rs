@@ -151,6 +151,8 @@ pub enum EngineError {
     },
     /// The engine said something the protocol has no reading for.
     Protocol(String),
+    /// An `info string error: …` line before `readyok`.
+    Reported(String),
 }
 
 impl std::fmt::Display for EngineError {
@@ -162,6 +164,7 @@ impl std::fmt::Display for EngineError {
                 write!(f, "engine exited while waiting for {waiting_for}")
             }
             Self::Protocol(line) => write!(f, "unreadable protocol line: {line}"),
+            Self::Reported(line) => write!(f, "reported before readyok: {line}"),
         }
     }
 }
@@ -192,6 +195,9 @@ impl UsiEngine {
     /// engine did not declare is a stderr warning, not an error — the
     /// declared list is how a casing typo surfaces before it silently
     /// changes match conditions.
+    ///
+    /// ⚠️ An `info string error:` line before `readyok` fails the launch: an
+    /// engine that could not load what an option named plays on without it.
     pub fn launch(
         label: &str,
         path: &Path,
@@ -264,7 +270,20 @@ impl UsiEngine {
             engine.send(&format!("setoption name {key} value {value}"))?;
         }
         engine.send("isready")?;
-        wait_for(&engine.lines, Instant::now() + READYOK_TIMEOUT, "readyok")?;
+        let deadline = Instant::now() + READYOK_TIMEOUT;
+        loop {
+            let line = wait_line(&engine.lines, deadline, "readyok")?;
+            if line
+                .split_whitespace()
+                .take(3)
+                .eq(["info", "string", "error:"])
+            {
+                return Err(EngineError::Reported(line));
+            }
+            if line.split_whitespace().next() == Some("readyok") {
+                break;
+            }
+        }
         engine.send("usinewgame")?;
         Ok(engine)
     }
@@ -685,5 +704,41 @@ mod tests {
             .quit_and_wait(Duration::from_secs(30))
             .expect("the script exits");
         assert_eq!(stderr, ["written at exit"]);
+    }
+
+    /// A launch fails on an `info string error:` line before `readyok`, and
+    /// not on a warning or on a line that only reads like an error.
+    ///
+    /// Sabotage: wait for `readyok` with `wait_for` again and the error
+    /// launches; match two words instead of three and the warning fails the
+    /// launch; match `error` anywhere in the line, case ignored, and the
+    /// `Error!` line does.
+    #[test]
+    fn an_error_reported_before_readyok_fails_the_launch() {
+        let launch = |report: &str| {
+            let script = format!(
+                r#"while read line; do
+                    case "$line" in
+                        usi) echo usiok ;;
+                        isready) echo "{report}"; echo readyok ;;
+                        quit) exit 0 ;;
+                    esac
+                done"#
+            );
+            UsiEngine::launch("sh", Path::new("sh"), &["-c".to_owned(), script], &[])
+        };
+        let error = "info string error: EvalFile missing.nnue: not found";
+        let result = launch(error);
+        assert!(
+            matches!(&result, Err(EngineError::Reported(line)) if line == error),
+            "{result:?}"
+        );
+        for harmless in [
+            "info string warning: option Hash is accepted but not yet used",
+            "info string Error! the book could not be read",
+        ] {
+            let result = launch(harmless);
+            assert!(result.is_ok(), "{harmless}: {result:?}");
+        }
     }
 }

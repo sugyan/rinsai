@@ -123,6 +123,8 @@ impl Score {
     /// Clamps into the ordinary-evaluation band, so a static evaluation can
     /// never masquerade as a mate or as a repetition.
     ///
+    /// Caller: the search's network evaluation, whose range nothing bounds.
+    ///
     /// ⚠️ Material evaluation deliberately does **not** use it: `eval` asserts
     /// its own range instead, because a clamp there would hide a broken value
     /// table rather than fail on it.
@@ -227,7 +229,7 @@ mod tests {
     }
 
     /// Sabotage: widen the mate band (`MATE_FLOOR` too low) and an ordinary
-    /// evaluation starts reporting as mate — this is the test that catches it.
+    /// evaluation starts reporting as mate.
     #[test]
     fn ordinary_evaluations_are_not_mates() {
         assert!(!Score::ZERO.is_mate());

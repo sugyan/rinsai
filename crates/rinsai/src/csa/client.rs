@@ -5,6 +5,7 @@
 use std::fmt;
 use std::io::{self, BufReader, ErrorKind, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rinsai_search::{BestMove, DEFAULT_HASH_MB, InfoSink, SearchDriver, Searcher};
 
 use super::session::{Action, Event, Session};
+use crate::eval_file;
 use crate::line::{self, LineRead};
 use crate::usi::spin_bounds;
 
@@ -27,7 +29,7 @@ pub const PASSWORD_ENV: &str = "RINSAI_CSA_PASSWORD";
 pub const CONFIG_ERROR_STATUS: u8 = 2;
 
 const USAGE: &str = "rinsai --csa --host HOST [--port N] --user NAME [--games N] [--hash MB] \
-                     [--margin-ms MS]";
+                     [--margin-ms MS] [--eval-file PATH]";
 
 /// The CSA protocol's customary port.
 const DEFAULT_PORT: u16 = 4081;
@@ -58,6 +60,8 @@ pub struct Config {
     games: u32,
     hash_mb: usize,
     margin: Duration,
+    /// The network to evaluate with, or `None` for material.
+    eval_file: Option<PathBuf>,
 }
 
 impl fmt::Debug for Config {
@@ -70,6 +74,7 @@ impl fmt::Debug for Config {
             .field("games", &self.games)
             .field("hash_mb", &self.hash_mb)
             .field("margin", &self.margin)
+            .field("eval_file", &self.eval_file)
             .finish()
     }
 }
@@ -96,6 +101,7 @@ impl Config {
         let mut games = 1;
         let mut hash_mb = DEFAULT_HASH_MB;
         let mut margin_ms = DEFAULT_MARGIN_MS;
+        let mut eval_file = None;
         let mut args = args.iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -108,6 +114,7 @@ impl Config {
                 "--games" => games = number(flag, value)?,
                 "--hash" => hash_mb = number(flag, value)?,
                 "--margin-ms" => margin_ms = number(flag, value)?,
+                "--eval-file" => eval_file = Some(PathBuf::from(value)),
                 _ => return Err(error(format!("unknown argument `{flag}`; usage: {USAGE}"))),
             }
         }
@@ -148,6 +155,7 @@ impl Config {
             games,
             hash_mb,
             margin: Duration::from_millis(margin_ms),
+            eval_file,
         })
     }
 
@@ -177,11 +185,21 @@ fn in_bounds(flag: &str, option: &str, value: u64) -> Result<(), ConfigError> {
 }
 
 /// Plays `config.games` games, one connection each, and says how it went:
-/// success once they are over, [`CONFIG_ERROR_STATUS`] when the server
-/// refuses the login, and failure for anything else, which ends the run. A
-/// game the server cancels before it starts is one of them.
+/// success once they are over, [`CONFIG_ERROR_STATUS`] when the network file
+/// cannot be read or the server refuses the login, and failure for anything
+/// else, which ends the run. A game the server cancels before it starts is
+/// one of them.
 pub fn run<S: Searcher + 'static>(config: &Config, mut searcher: S) -> ExitCode {
     searcher.set_delivery_margin(config.margin);
+    if let Some(path) = &config.eval_file {
+        match eval_file::load(path) {
+            Ok(network) => searcher.set_network(Some(Arc::new(network))),
+            Err(e) => {
+                log(&format!("--eval-file {}: {e}", path.display()));
+                return ExitCode::from(CONFIG_ERROR_STATUS);
+            }
+        }
+    }
     let (tx, rx) = mpsc::channel();
     let info = Arc::new(LastInfo::default());
     let last = Arc::clone(&info);

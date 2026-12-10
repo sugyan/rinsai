@@ -19,8 +19,8 @@
 //! Bad input never changes engine state and never stops the loop, and is always
 //! reported on stderr, where it cannot desync the protocol. It is *additionally*
 //! reported as `info string error: …` only when the GUI's model of the engine
-//! would otherwise be wrong — in practice, a refused `position`. Unknown
-//! commands are ignored silently, as the specification requires.
+//! would otherwise be wrong. Unknown commands are ignored silently, as the
+//! specification requires.
 
 // Never panic on input. ⚠️ These are `restriction` lints, so `-D warnings`
 // alone does not enable them; this attribute is what makes the rule
@@ -33,11 +33,13 @@ mod command;
 mod options;
 
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rinsai_search::{BestMove, Game, SearchDriver, SearchJob, SearchSignals, Searcher};
 
+use crate::eval_file;
 use crate::line::{self, LineRead};
 use crate::output::Output;
 use command::{GuiCommand, parse_line};
@@ -83,6 +85,8 @@ where
         driver,
         game: Game::from_startpos(),
         options: Options::default(),
+        eval_file_unsent: false,
+        eval_file_lossy: false,
         outstanding,
         pondering: false,
         next_id: 0,
@@ -96,7 +100,7 @@ where
     let mut input = input;
     let mut buf = Vec::new();
     loop {
-        let line = match line::read_line(&mut input, &mut buf, line::MAX_LINE_BYTES) {
+        let (line, lossy) = match line::read_line(&mut input, &mut buf, line::MAX_LINE_BYTES) {
             Ok(LineRead::Eof) => break,
             Ok(LineRead::TooLong) => {
                 warn(&format!(
@@ -113,7 +117,7 @@ where
                 if lossy {
                     warn("stdin: a line was not valid UTF-8 and was read with replacements");
                 }
-                text
+                (text, lossy)
             }
             Err(e) => {
                 warn(&format!("stdin: {e}"));
@@ -123,7 +127,7 @@ where
         let Some(command) = parse_line(&line) else {
             continue;
         };
-        if engine.handle(command) == Flow::Quit {
+        if engine.handle(command, lossy) == Flow::Quit {
             break;
         }
     }
@@ -146,6 +150,11 @@ struct Engine<W: Write + Send + 'static> {
     /// there is no lock on the board anywhere in this program.
     game: Game,
     options: Options,
+    /// Whether a `setoption name EvalFile` has come since the worker was last
+    /// sent the network it names.
+    eval_file_unsent: bool,
+    /// Whether that `setoption` arrived with bytes that were not UTF-8.
+    eval_file_lossy: bool,
     /// Searches submitted but not yet answered. Raised here, lowered by the
     /// worker — the only thing that tells the protocol thread a search ended on
     /// its own rather than by `stop`.
@@ -159,11 +168,14 @@ struct Engine<W: Write + Send + 'static> {
 }
 
 impl<W: Write + Send + 'static> Engine<W> {
-    fn handle(&mut self, command: GuiCommand) -> Flow {
+    /// `lossy` is whether the line `command` came from was not UTF-8.
+    fn handle(&mut self, command: GuiCommand, lossy: bool) -> Flow {
         match command {
             GuiCommand::Usi => self.greet(),
             GuiCommand::IsReady => self.ready(),
-            GuiCommand::SetOption { name, value } => self.set_option(&name, value.as_deref()),
+            GuiCommand::SetOption { name, value } => {
+                self.set_option(&name, value.as_deref(), lossy);
+            }
             GuiCommand::UsiNewGame => {
                 if !self.driver.new_game() {
                     warn("the search thread is gone; `usinewgame` was not delivered");
@@ -196,11 +208,10 @@ impl<W: Write + Send + 'static> Engine<W> {
         self.out.line("usiok");
     }
 
-    fn ready(&self) {
+    fn ready(&mut self) {
         // The specification lets an engine take arbitrarily long here, which is
-        // where slow initialisation belongs. Nothing uses that yet: the
-        // transposition table is allocated in `main`, and a resize goes to the
-        // worker rather than through here.
+        // where reading a network file belongs.
+        self.deliver_network();
         for (name, planned) in self.options.unhonoured_changes() {
             self.out.info_string(&format!(
                 "warning: option {name} is accepted but not yet used (planned: {planned})"
@@ -209,7 +220,42 @@ impl<W: Write + Send + 'static> Engine<W> {
         self.out.line("readyok");
     }
 
-    fn set_option(&mut self, name: &str, value: Option<&str>) {
+    /// Sends the worker the network `EvalFile` names, at the first `isready`
+    /// after each `setoption` of it. A file that cannot be read is reported,
+    /// leaves the evaluation as it was, and is tried again at the next
+    /// `isready`.
+    fn deliver_network(&mut self) {
+        if !self.eval_file_unsent {
+            return;
+        }
+        let wanted = self.options.eval_file();
+        let network = if wanted.is_empty() {
+            None
+        } else {
+            let loaded = if self.eval_file_lossy {
+                Err("the path did not arrive as UTF-8".to_owned())
+            } else {
+                eval_file::load(Path::new(wanted)).map_err(|e| e.to_string())
+            };
+            match loaded {
+                Ok(network) => Some(Arc::new(network)),
+                Err(reason) => {
+                    let message = format!("error: EvalFile {wanted}: {reason}");
+                    warn(&message);
+                    // The GUI believes the network it named is in use.
+                    self.out.info_string(&message);
+                    return;
+                }
+            }
+        };
+        if !self.driver.set_network(network) {
+            warn("the search thread is gone; `EvalFile` was not delivered");
+        }
+        self.eval_file_unsent = false;
+    }
+
+    /// `lossy` is whether the line was not UTF-8.
+    fn set_option(&mut self, name: &str, value: Option<&str>, lossy: bool) {
         match self.options.set(name, value) {
             // Queued behind whatever the worker is doing, never waited on —
             // `SearchDriver::set_hash` carries why.
@@ -224,6 +270,11 @@ impl<W: Write + Send + 'static> Engine<W> {
                 }
             }
             Ok(Slot::Ponder) => {}
+            // Read at `isready`.
+            Ok(Slot::EvalFile) => {
+                self.eval_file_unsent = true;
+                self.eval_file_lossy = lossy;
+            }
             // Not state-affecting from the GUI's point of view, so stderr only.
             Err(e) => warn(&format!("setoption: {e}")),
         }

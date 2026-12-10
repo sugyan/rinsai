@@ -11,7 +11,7 @@
 //!    "Did `go infinite` reach the search as `infinite`?" becomes a value
 //!    assertion rather than a timing one. ⚠️ They do *not* cover whether the
 //!    searcher **honours** `infinite` — `CapturingSearcher` blocks on its own
-//!    flag and never reads `limits` — which is tested in `rinsai-search`.
+//!    flag — which is tested in `rinsai-search`.
 //!
 //! Which move the engine chose is *never* asserted: shunsai's public
 //! documentation says nothing about generation order, so naming a move here
@@ -19,12 +19,16 @@
 //! [`assert_legal_after`] asserts the property that actually matters.
 
 use std::io::{Cursor, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rinsai_nnue::testing::Raw;
+use rinsai_nnue::{Accumulator, Network};
 use rinsai_search::{
     BestMove, Game, InfoSink, Limits, NegamaxSearcher, Score, SearchJob, Searcher,
 };
+use shogi_core::Color;
 
 // ---------------------------------------------------------------- scaffolding
 
@@ -50,6 +54,10 @@ struct Recorded {
     hash_mb: Arc<Mutex<Vec<usize>>>,
     /// Every `set_delivery_margin` the protocol layer delivered, in order.
     margin: Arc<Mutex<Vec<Duration>>>,
+    /// Every `set_network` the protocol layer delivered, in order, each
+    /// network as what it evaluates an accumulator of zeros at: the networks
+    /// these tests write are [`Raw::constant`]s, so that is their constant.
+    networks: Arc<Mutex<Vec<Option<i32>>>>,
 }
 
 impl Recorded {
@@ -63,6 +71,10 @@ impl Recorded {
 
     fn margin(&self) -> Vec<Duration> {
         self.margin.lock().unwrap().clone()
+    }
+
+    fn networks(&self) -> Vec<Option<i32>> {
+        self.networks.lock().unwrap().clone()
     }
 }
 
@@ -91,15 +103,17 @@ impl Searcher for CapturingSearcher {
     fn set_delivery_margin(&mut self, margin: Duration) {
         self.recorded.margin.lock().unwrap().push(margin);
     }
+
+    fn set_network(&mut self, network: Option<Arc<Network>>) {
+        let constant =
+            network.map(|network| network.evaluate(&Accumulator::new(&network), Color::Black));
+        self.recorded.networks.lock().unwrap().push(constant);
+    }
 }
 
-fn drive<S: Searcher + 'static>(searcher: S, script: &str) -> Vec<String> {
+fn drive<S: Searcher + 'static>(searcher: S, script: impl AsRef<[u8]>) -> Vec<String> {
     let buf = SharedBuf(Arc::new(Mutex::new(Vec::new())));
-    rinsai::usi::run(
-        Cursor::new(script.as_bytes().to_vec()),
-        buf.clone(),
-        searcher,
-    );
+    rinsai::usi::run(Cursor::new(script.as_ref().to_vec()), buf.clone(), searcher);
     let bytes = buf.0.lock().unwrap().clone();
     String::from_utf8(bytes)
         .expect("the engine only writes UTF-8")
@@ -119,7 +133,7 @@ fn dialogue(script: &str) -> Vec<String> {
 
 /// Runs a script against a recording searcher, returning the transcript and
 /// what the searcher saw.
-fn dialogue_capturing(script: &str, block: bool) -> (Vec<String>, Recorded) {
+fn dialogue_capturing(script: impl AsRef<[u8]>, block: bool) -> (Vec<String>, Recorded) {
     let recorded = Recorded::default();
     let lines = drive(
         CapturingSearcher {
@@ -129,6 +143,14 @@ fn dialogue_capturing(script: &str, block: bool) -> (Vec<String>, Recorded) {
         script,
     );
     (lines, recorded)
+}
+
+/// A file under the target's scratch directory holding `raw`, by a `name`
+/// no other test uses.
+fn network_file(name: &str, raw: &Raw) -> String {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, raw.encode()).expect("the scratch directory is writable");
+    path.to_str().expect("a UTF-8 path").to_owned()
 }
 
 /// The moves after ` pv ` in an `info` line, as USI tokens.
@@ -223,7 +245,7 @@ fn moves_with_a_promotion_are_applied() {
 fn drops_take_the_side_to_move_colour() {
     let args = "sfen 9/9/9/9/9/9/9/9/K7k b Rp 1 moves R*9a P*9b";
     let (lines, recorded) =
-        dialogue_capturing(&format!("position {args}\ngo movetime 1\nquit\n"), false);
+        dialogue_capturing(format!("position {args}\ngo movetime 1\nquit\n"), false);
     assert!(!lines.iter().any(|l| l.contains("error:")), "{lines:?}");
 
     // Compared against a position built independently rather than an SFEN
@@ -322,9 +344,9 @@ fn every_go_field_reaches_the_search() {
 
 /// This asserts that `go infinite` *reaches the searcher* and that exactly
 /// one `bestmove` comes back — not that the searcher honours it. `drive`
-/// injects [`CapturingSearcher`], which blocks on its own flag and never reads
-/// `limits`, so deleting the wait loop from `NegamaxSearcher::finish` leaves
-/// this green; the test that goes red is
+/// injects [`CapturingSearcher`], which blocks on its own flag, so deleting the
+/// wait loop from `NegamaxSearcher::finish` leaves this green; the test that
+/// goes red is
 /// `negamax::tests::go_infinite_waits_for_stop_even_with_nothing_to_search`.
 #[test]
 fn go_infinite_waits_for_stop() {
@@ -491,6 +513,104 @@ fn setoption_delivery_margin_reaches_the_searcher() {
     );
 }
 
+/// `EvalFile` reaches the searcher at the first `isready` after each
+/// `setoption` of it, the same value again included, and at no other;
+/// `<empty>` and an empty value both go back to material.
+///
+/// Sabotage: leave `eval_file_unsent` unset on `setoption` and nothing reaches
+/// the searcher; never clear it after a delivery and the bare second `isready`
+/// delivers again.
+#[test]
+fn an_eval_file_reaches_the_searcher_at_the_isready_after_each_setoption() {
+    let one = network_file("usi-conformance-once-1.nnue", &Raw::constant(1));
+    let two = network_file("usi-conformance-once-2.nnue", &Raw::constant(2));
+    let (_, recorded) = dialogue_capturing(
+        format!("usi\nsetoption name EvalFile value {one}\nquit\n"),
+        false,
+    );
+    assert_eq!(recorded.networks(), vec![], "sent before `isready`");
+
+    let (lines, recorded) = dialogue_capturing(
+        format!(
+            "setoption name EvalFile value {one}\nisready\nisready\n\
+             setoption name EvalFile value {one}\nisready\n\
+             setoption name EvalFile value {two}\nisready\n\
+             setoption name EvalFile value <empty>\nisready\n\
+             setoption name EvalFile value {one}\nisready\n\
+             setoption name EvalFile value\nisready\nquit\n"
+        ),
+        false,
+    );
+    assert_eq!(lines.iter().filter(|l| *l == "readyok").count(), 7);
+    assert_eq!(
+        recorded.networks(),
+        vec![Some(1), Some(1), Some(2), None, Some(1), None]
+    );
+    assert!(!lines.iter().any(|l| l.contains("error")), "{lines:?}");
+}
+
+/// A file that cannot be read is reported on the wire, still answered with
+/// `readyok`, and leaves the searcher's network as it was; the next `isready`
+/// tries it again.
+///
+/// Sabotage: clear `eval_file_unsent` before loading and the bare `isready`
+/// reports nothing.
+#[test]
+fn an_eval_file_that_cannot_be_read_is_reported_and_reaches_nobody() {
+    let one = network_file("usi-conformance-unread-1.nnue", &Raw::constant(1));
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let junk = scratch.join("usi-conformance-unread-junk.nnue");
+    std::fs::write(&junk, b"not a network").expect("the scratch directory is writable");
+    let missing = scratch.join("usi-conformance-unread-missing.nnue");
+    let _ = std::fs::remove_file(&missing);
+    let (lines, recorded) = dialogue_capturing(
+        format!(
+            "setoption name EvalFile value {one}\nisready\n\
+             setoption name EvalFile value {}\nisready\nisready\n\
+             setoption name EvalFile value {}\nisready\nquit\n",
+            missing.display(),
+            junk.display()
+        ),
+        false,
+    );
+    assert_eq!(lines.iter().filter(|l| *l == "readyok").count(), 4);
+    let reported = lines
+        .iter()
+        .filter(|l| l.starts_with("info string error: EvalFile "))
+        .count();
+    assert_eq!(reported, 3, "{lines:?}");
+    assert_eq!(recorded.networks(), vec![Some(1)]);
+}
+
+/// An `EvalFile` sent in bytes that are not UTF-8 is reported at `isready`
+/// and loads nothing, though a file has the name they decode to; that name
+/// sent in UTF-8 loads.
+///
+/// Sabotage: skip `deliver_network`'s `eval_file_lossy` check, or never record
+/// it, and nothing is reported; record it only for a lossy line and the UTF-8
+/// `setoption` is refused as well.
+#[test]
+fn an_eval_file_that_did_not_arrive_as_utf8_reaches_nobody() {
+    let decoded = network_file("usi-conformance-lossy-\u{FFFD}.nnue", &Raw::constant(1));
+    let (head, tail) = decoded
+        .split_once('\u{FFFD}')
+        .expect("the name holds a replacement character");
+    let mut script = format!("setoption name EvalFile value {head}").into_bytes();
+    script.push(0xFF);
+    script.extend_from_slice(
+        format!("{tail}\nisready\nsetoption name EvalFile value {decoded}\nisready\nquit\n")
+            .as_bytes(),
+    );
+    let (lines, recorded) = dialogue_capturing(script, false);
+    assert_eq!(lines.iter().filter(|l| *l == "readyok").count(), 2);
+    let reported = lines
+        .iter()
+        .filter(|l| l.starts_with("info string error: EvalFile "))
+        .count();
+    assert_eq!(reported, 1, "{lines:?}");
+    assert_eq!(recorded.networks(), vec![Some(1)]);
+}
+
 /// A value the spin bounds reject changes nothing and reaches nobody. Without
 /// this, `setoption name USI_Hash value 999999` would ask for a terabyte.
 #[test]
@@ -570,7 +690,7 @@ fn a_position_line_longer_than_a_long_game_is_accepted() {
     let moves = "5i5h 5a5b 5h5i 5b5a ".repeat(2 * FLOODGATE_MAX_PLIES / 4);
     let args = format!("startpos moves {moves}7g7f");
     let (lines, recorded) =
-        dialogue_capturing(&format!("position {args}\ngo movetime 1\nquit\n"), false);
+        dialogue_capturing(format!("position {args}\ngo movetime 1\nquit\n"), false);
     assert!(!lines.iter().any(|l| l.contains("error:")), "{lines:?}");
     let expected = Game::from_usi_position(&args).expect("the fixture parses");
     assert_eq!(recorded.jobs()[0].2, expected.sfen());
@@ -582,9 +702,7 @@ fn a_position_line_longer_than_a_long_game_is_accepted() {
 /// readers expect, with a principal variation the protocol layer could replay.
 ///
 /// ⚠️ **No depth is available here, and it is a property of this harness.**
-/// `drive` hands `usi::run` the whole script at once, so `quit` is read
-/// microseconds after `go` and every dialogue in this file — `go movetime 1`
-/// included — is answered from the depth-1 iteration. Anything needing a search
+/// `drive` hands `usi::run` the whole script at once. Anything needing a search
 /// of a stated size lives in `rinsai-search`'s own tests or over real pipes.
 ///
 /// Same reason no *exact* `seldepth` can be asserted: the value is a race

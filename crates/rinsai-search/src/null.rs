@@ -25,21 +25,26 @@ pub(crate) const REDUCTION: Depth = 2;
 
 /// Whether a node may pass.
 ///
-/// Not in check, because passing would leave the king to be taken. Only on a
-/// scout window, because a node on a wider one is a node whose exact score is
-/// wanted, and a pass proves only a bound. Not when `beta` is a mate or a
-/// repetition. And only when the static evaluation already reaches `beta`.
+/// Not at a node a pass reached: a second pass hands the move back to the
+/// side that passed first, on the same board, so what it searches is the node
+/// above it again, shallower. Not in check, because passing would leave the
+/// king to be taken. Only on a scout window, because a node on a wider one is
+/// a node whose exact score is wanted, and a pass proves only a bound. Not
+/// when `beta` is a mate or a repetition. And only when the static evaluation
+/// already reaches `beta`.
 ///
 /// `evaluate` is called last, so a node that cannot pass for any other reason
 /// does not pay for an evaluation it would not read.
 pub(crate) fn may_pass(
+    after_pass: bool,
     depth: Depth,
     scout: bool,
     in_check: bool,
     beta: Score,
     evaluate: impl FnOnce() -> Score,
 ) -> bool {
-    !in_check
+    !after_pass
+        && !in_check
         && scout
         && depth >= MIN_DEPTH
         && beta.get().abs() < Score::REPETITION.get()
@@ -66,14 +71,22 @@ pub(crate) fn cut(score: Score, beta: Score) -> Score {
 mod tests {
     use super::*;
 
-    /// A node every other condition lets pass, at an evaluation at `beta`.
+    /// A node a move reached, which every other condition lets pass, at an
+    /// evaluation at `beta`.
     fn passes(depth: Depth, scout: bool, in_check: bool, beta: Score) -> bool {
-        may_pass(depth, scout, in_check, beta, || beta)
+        may_pass(false, depth, scout, in_check, beta, || beta)
     }
 
     #[test]
     fn a_node_ahead_on_a_scout_passes() {
         assert!(passes(MIN_DEPTH, true, false, Score::ZERO));
+    }
+
+    #[test]
+    fn a_node_a_pass_reached_does_not_pass() {
+        assert!(!may_pass(true, MIN_DEPTH, true, false, Score::ZERO, || {
+            Score::ZERO
+        }));
     }
 
     #[test]
@@ -108,22 +121,28 @@ mod tests {
 
     #[test]
     fn a_node_behind_does_not_pass() {
-        assert!(!may_pass(MIN_DEPTH, true, false, Score::cp(1), || {
-            Score::ZERO
-        }));
+        assert!(!may_pass(
+            false,
+            MIN_DEPTH,
+            true,
+            false,
+            Score::cp(1),
+            || { Score::ZERO }
+        ));
     }
 
     #[test]
     fn a_node_that_cannot_pass_does_not_evaluate() {
-        let refused = |depth, scout, in_check, beta| {
-            may_pass(depth, scout, in_check, beta, || {
+        let refused = |after_pass, depth, scout, in_check, beta| {
+            may_pass(after_pass, depth, scout, in_check, beta, || {
                 panic!("evaluated a node that cannot pass")
             })
         };
-        assert!(!refused(MIN_DEPTH, true, true, Score::ZERO));
-        assert!(!refused(MIN_DEPTH, false, false, Score::ZERO));
-        assert!(!refused(MIN_DEPTH - 1, true, false, Score::ZERO));
-        assert!(!refused(MIN_DEPTH, true, false, Score::mate_in(1)));
+        assert!(!refused(true, MIN_DEPTH, true, false, Score::ZERO));
+        assert!(!refused(false, MIN_DEPTH, true, true, Score::ZERO));
+        assert!(!refused(false, MIN_DEPTH, false, false, Score::ZERO));
+        assert!(!refused(false, MIN_DEPTH - 1, true, false, Score::ZERO));
+        assert!(!refused(false, MIN_DEPTH, true, false, Score::mate_in(1)));
     }
 
     #[test]

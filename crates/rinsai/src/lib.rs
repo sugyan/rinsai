@@ -6,6 +6,7 @@
 
 pub mod bench;
 pub mod csa;
+mod eval_file;
 mod line;
 pub mod output;
 pub mod usi;

@@ -56,6 +56,14 @@ const HAND: [i32; PieceKind::NUM] = [
     0, 0, 0, 0, 0, 0, 0,
 ];
 
+/// Which evaluation a search reads: this module's material balance, or a
+/// network's. Chosen once per search, at the root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Evaluator {
+    Material,
+    Network,
+}
+
 /// What `kind` is worth standing on the board.
 ///
 /// Caller: [`crate::ordering`], which ranks a capture by what it wins and by
@@ -289,9 +297,7 @@ mod tests {
         assert_eq!(white, -black);
     }
 
-    /// A pass negates the evaluation exactly. It is why the node after a pass
-    /// can never pass in its turn, which the search asserts rather than
-    /// refuses.
+    /// A pass negates the evaluation exactly.
     #[test]
     fn a_pass_negates_the_evaluation() {
         for sfen in [

@@ -49,6 +49,18 @@ const MAX_L1: usize = 2048;
 /// The most outputs either hidden layer may declare.
 const MAX_HIDDEN: usize = 128;
 
+/// The length of a file whose layers are `l1`, `l2` and `l3` wide.
+const fn file_bytes(l1: usize, l2: usize, l3: usize) -> usize {
+    HEADER_BYTES
+        + 2 * (l1 + INPUT_DIM * l1)
+        + (4 * l2 + l2 * 2 * l1)
+        + (4 * l3 + l3 * l2)
+        + (4 + l3)
+}
+
+/// The longest file [`load_network`] accepts.
+pub const MAX_FILE_BYTES: usize = file_bytes(MAX_L1, MAX_HIDDEN, MAX_HIDDEN);
+
 /// A network [`load_network`] accepted, and so one whose every sum stays in
 /// range on a position within one shogi set.
 pub struct Network {
@@ -227,11 +239,7 @@ pub fn load_network(bytes: &[u8]) -> Result<Network, LoadError> {
         });
     }
 
-    let expected = HEADER_BYTES
-        + 2 * (l1 + INPUT_DIM * l1)
-        + (4 * l2 + l2 * 2 * l1)
-        + (4 * l3 + l3 * l2)
-        + (4 + l3);
+    let expected = file_bytes(l1, l2, l3);
     if bytes.len() != expected {
         return Err(LoadError::Length {
             expected,
@@ -597,6 +605,36 @@ mod tests {
         );
         let longer = [&bytes[..], &[0]].concat();
         assert_eq!(load_network(&longer).err(), Some(length(bytes.len() + 1)));
+    }
+
+    /// [`MAX_FILE_BYTES`] is the length the loader asks of the widest header it
+    /// accepts.
+    ///
+    /// Sabotage: subtract one from `MAX_FILE_BYTES` and this fails.
+    #[test]
+    fn the_longest_file_is_the_one_the_widest_header_asks_for() {
+        let word = |n: usize| u32::try_from(n).expect("fits");
+        let mut header = MAGIC.to_vec();
+        for value in [
+            VERSION,
+            HALFKP,
+            word(INPUT_DIM),
+            word(MAX_L1),
+            word(MAX_HIDDEN),
+            word(MAX_HIDDEN),
+        ] {
+            header.extend(value.to_le_bytes());
+        }
+        for term in [1_i32, 1] {
+            header.extend(term.to_le_bytes());
+        }
+        assert_eq!(
+            load_network(&header).err(),
+            Some(LoadError::Length {
+                expected: MAX_FILE_BYTES,
+                found: header.len()
+            })
+        );
     }
 
     /// A layer's bias and weights, in magnitude and at a full activation, may

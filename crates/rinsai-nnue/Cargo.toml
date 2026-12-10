@@ -12,6 +12,10 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# The in-memory network builders in `testing`, for other crates' tests.
+testing = []
+
 [dependencies]
 shogi_core.workspace = true
 

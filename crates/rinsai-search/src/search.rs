@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use rinsai_nnue::Network;
 use shogi_core::Move;
 
 use crate::game::Game;
@@ -18,10 +19,6 @@ use crate::score::Depth;
 /// What a `go` command asked for.
 ///
 /// Every field is acted on.
-///
-/// The deadline is deliberately *not* part of this: time management extends
-/// on a fail-low and cuts short on an obvious move, so the search has to own
-/// the clock and see the raw parameters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     pub btime: Option<Duration>,
@@ -195,6 +192,14 @@ pub trait Searcher: Send {
     /// ⚠️ **The no-op default is only defensible for a searcher that reads no
     /// clock.**
     fn set_delivery_margin(&mut self, _margin: Duration) {}
+
+    /// Evaluates with `network` from the next search on, or by material for
+    /// `None`. Called on `isready` after `setoption name EvalFile`, and by
+    /// `rinsai --csa --eval-file`.
+    ///
+    /// ⚠️ **The no-op default is only defensible for a searcher that
+    /// evaluates nothing.**
+    fn set_network(&mut self, _network: Option<Arc<Network>>) {}
 }
 
 enum Command {
@@ -202,6 +207,7 @@ enum Command {
     NewGame,
     SetHash(usize),
     SetMargin(Duration),
+    SetNetwork(Option<Arc<Network>>),
 }
 
 /// Owns the search thread.
@@ -304,6 +310,18 @@ impl SearchDriver {
         }
     }
 
+    /// Queues a change of network, in order with the searches around it.
+    /// `false` if the worker is gone.
+    ///
+    /// Queued and never acknowledged, for the reason [`Self::set_hash`]
+    /// carries.
+    pub fn set_network(&self, network: Option<Arc<Network>>) -> bool {
+        match &self.tx {
+            Some(tx) => tx.send(Command::SetNetwork(network)).is_ok(),
+            None => false,
+        }
+    }
+
     /// Stops every search that has not yet answered, then waits for the worker
     /// to drain the queue and exit.
     ///
@@ -367,6 +385,7 @@ fn worker<S: Searcher>(
                 Command::NewGame => searcher.new_game(),
                 Command::SetHash(mb) => searcher.set_hash_mb(mb),
                 Command::SetMargin(margin) => searcher.set_delivery_margin(margin),
+                Command::SetNetwork(network) => searcher.set_network(network),
                 Command::Go(job) => {
                     // The inner catch: "one answer per job" when a search goes
                     // wrong. Resigning beats hanging, and the panic message is
