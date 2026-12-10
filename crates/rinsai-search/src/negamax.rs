@@ -3275,12 +3275,12 @@ mod tests {
     /// move short, which is why its own doc used to say no end-to-end test
     /// caught it.
     ///
-    /// **The two lone kings at eight plies is the row that makes it able to
-    /// fail**, and the depth is load-bearing with it. Nothing is captured and
-    /// no line ends, so the two kings shuffle and every position on the board
-    /// transposes into every other — which is what fills the table with the
-    /// exact scores the rule refuses. The openings are here to show the
-    /// property is not peculiar to that board.
+    /// **For the table's rule, the two lone kings at eight plies is the row
+    /// that makes it able to fail**, and the depth is load-bearing with it.
+    /// Nothing is captured and no line ends, so the two kings shuffle and every
+    /// position on the board transposes into every other — which is what fills
+    /// the table with the exact scores the rule refuses. The openings are here
+    /// to show the property is not peculiar to that board.
     ///
     /// **Mate lines are excluded and that is what makes the rest assertable** —
     /// a mate ends the game, so its line stops where the game does. The mate
@@ -3289,7 +3289,7 @@ mod tests {
     /// Sabotage, both red here: `Bound::Exact => true` in [`cuts`] takes the two
     /// lone kings at depth eight from eight published moves to seven; scouting
     /// [`negamax_root`]'s own move list publishes one move for a depth-4
-    /// search. ⚠️ **The second is the whole reason the root does not scout.**
+    /// search.
     ///
     /// [`negamax_root`]: NegamaxSearcher::negamax_root
     #[test]
