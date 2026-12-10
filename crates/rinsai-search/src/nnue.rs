@@ -423,6 +423,9 @@ mod tests {
     /// `before_pass` and `enter` alone and checked after every move and pass
     /// against one refreshed from the board. The coverage assertion says every
     /// kind of change with arithmetic of its own was made.
+    ///
+    /// Sabotage: on AVX2, have the update drop its scalar tail or take an
+    /// added column off, and this fails.
     #[test]
     fn an_accumulator_carried_by_moves_is_the_one_its_board_refreshes_to() {
         const FIXTURES: [&str; 3] = [

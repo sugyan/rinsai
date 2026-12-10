@@ -230,6 +230,9 @@ mod tests {
     /// [`SIMD_SHAPE`] gives every kernel a whole vector and a tail: the
     /// accumulator's update and refresh, each half's clip, and each layer's
     /// dot product.
+    ///
+    /// Sabotage: on x86_64, make `SIMD_SHAPE` (32, 33, 33), (36, 32, 33) or
+    /// (36, 33, 31), and this fails.
     #[test]
     fn the_simd_shape_has_a_vector_and_a_tail_in_every_kernel() {
         let (l1, l2, l3) = SIMD_SHAPE;
@@ -251,6 +254,11 @@ mod tests {
     /// scalar code's at every width, and writes every output; and so does a
     /// refresh of zero to [`MAX_ACTIVE`] columns. The update is also tried at
     /// the accumulator's bound.
+    ///
+    /// Sabotage: on AVX2, drop the update's or the refresh's scalar tail, have
+    /// the update subtract an added column, or skip the refresh's copy of the
+    /// bias, and this fails. On NEON, under qemu-aarch64: subtract an added
+    /// column, or skip the copy of the bias, and this fails.
     #[test]
     fn an_update_and_a_refresh_match_the_scalar_code() {
         let vector = vector();
@@ -299,6 +307,11 @@ mod tests {
 
     /// A clip matches the scalar code's over the whole `i16` range, with the
     /// values either side of each end, and of 255, in every lane.
+    ///
+    /// Sabotage: on AVX2, drop the permute, pack with `packs` for `packus`,
+    /// drop `min_epu8`, or drop the scalar tail, and this fails. On NEON,
+    /// under qemu-aarch64: narrow the first half with `vmovn_s16` for
+    /// `vqmovun_s16`, drop `vminq_u8`, or drop the scalar tail, and this fails.
     #[test]
     fn a_clip_matches_the_scalar_code() {
         let vector = vector();
@@ -339,6 +352,11 @@ mod tests {
     /// at the widest input with every input at its ceiling against weights
     /// all at either end of `i8`, where a pair of products is nearest to
     /// saturating.
+    ///
+    /// Sabotage: on AVX2, swap `maddubs`'s operands, leave the high half out of
+    /// the horizontal sum, or drop the scalar tail, and this fails. On NEON,
+    /// under qemu-aarch64: drop `vmlal_high_s8`, or drop the scalar tail, and
+    /// this fails.
     #[test]
     fn a_dot_product_matches_the_scalar_code() {
         let vector = vector();
@@ -369,9 +387,14 @@ mod tests {
     }
 
     /// A forward pass matches the scalar code's, output and every activation,
-    /// on random layers of each shape, among them the widest the loader
-    /// takes. Each layer of each shape has an activation strictly between its
+    /// on random layers of each shape, among them one whose second layer is
+    /// wider than its first and the widest the loader takes. Each layer of each shape has an activation strictly between its
     /// clip's ends, so a clip that cut everything would not pass.
+    ///
+    /// Sabotage: in `scalar.rs`, read the hidden layers' rows as columns, drop
+    /// the output bias, or size the second layer's activations by the first's
+    /// width; or on AVX2, drop the clip's permute or the dot product's tail, or
+    /// read the rows as columns — and this fails.
     #[test]
     fn a_forward_pass_matches_the_scalar_code() {
         let vector = vector();
@@ -380,6 +403,7 @@ mod tests {
             (256, 32, 32),
             SIMD_SHAPE,
             (1, 1, 1),
+            (40, 3, 36),
             (MAX_L1, MAX_HIDDEN, MAX_HIDDEN),
         ] {
             let mut inside = [false; 3];

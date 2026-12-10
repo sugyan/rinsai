@@ -212,6 +212,9 @@ mod tests {
     /// The counts with a network: a search change moves them as it moves the
     /// material ones, and so does an evaluation that is not bit-exact with the
     /// scalar arithmetic they were taken from.
+    ///
+    /// Sabotage: on AVX2, drop the dot product's scalar tail or the clip's
+    /// permute, and this fails.
     #[test]
     fn the_counts_with_a_network_are_frozen_too() {
         let network = Raw::random(&mut Rng::new(1), 36, 33, 33).load();

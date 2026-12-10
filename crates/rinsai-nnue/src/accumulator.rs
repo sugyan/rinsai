@@ -145,9 +145,10 @@ mod tests {
     /// a long random walk of input sets within [`MAX_ACTIVE`], one view at a
     /// time, with one accumulator refreshed throughout.
     ///
-    /// Sabotage: have a refresh add the bias onto what was there, an update take
-    /// an added column off, or either one write the other view's half, and this
-    /// fails.
+    /// Sabotage: on AVX2, have the refresh add the bias onto what was there, or
+    /// the update take an added column off in its vector body or in the scalar
+    /// tail; or have `refresh` or `update_from` write the other view's half —
+    /// and this fails.
     #[test]
     fn an_update_lands_where_a_refresh_does() {
         let mut rng = Rng::new(0x5EED_0003);
@@ -188,8 +189,8 @@ mod tests {
     /// every vector backend's tail. Vector lanes wrap, so the order cannot
     /// overflow there.
     ///
-    /// Sabotage: add before removing and this fails in debug, on an `i16`
-    /// overflow, and passes in release.
+    /// Sabotage: add before removing in `scalar::update` and this fails in
+    /// debug, on an `i16` overflow, and passes in release.
     #[test]
     fn an_update_at_the_bound_takes_off_before_it_puts_on() {
         let mut raw = Raw::zero(1, 1, 1);
@@ -243,9 +244,10 @@ mod tests {
 
     /// An accumulator updated with a network of another width panics.
     ///
-    /// Sabotage: have `update` slice its half without checking the width, or
-    /// check only that the accumulator is no narrower than the network, and
-    /// this fails.
+    /// Sabotage: have `update_from` slice its own half and its parent's
+    /// without checking the width, or check only that the accumulator is no
+    /// narrower than the network, and this fails. Leaving only its own half
+    /// unchecked passes, on the parent's check.
     #[test]
     #[should_panic(expected = "an accumulator shaped for another network")]
     fn an_accumulator_is_updated_only_with_a_network_of_its_width() {
@@ -261,10 +263,12 @@ mod tests {
     /// to 0.
     ///
     /// Sabotage: drop the check, check with `<=`, check the column's offset in
-    /// its place, move the check into `refresh` or `update` alone, or have any
-    /// one of the three loops read its columns unchecked, or checked with `<=`
-    /// or by the column's offset, and this fails. Write the check as a
-    /// `debug_assert!` and this passes in debug and fails in release.
+    /// its place, move the check into `refresh` or `update_from` alone, or
+    /// have any one of the three reads of a column — `refresh`'s, and
+    /// `update_from`'s of what it takes off and of what it puts on — go
+    /// unchecked, or checked with `<=` or by the column's offset, and this
+    /// fails. Write the check as a `debug_assert!` and this passes in debug
+    /// and fails in release.
     #[test]
     fn every_read_of_an_input_past_input_dim_panics() {
         type Read<'a> = (&'a str, &'a dyn Fn(&mut Accumulator));
@@ -306,6 +310,8 @@ mod tests {
 
     /// An update of more inputs than one move changes panics, saying so,
     /// rather than dropping the ones past [`MAX_CHANGED`].
+    ///
+    /// Sabotage: drop the assertion and this fails, on a slice index's panic.
     #[test]
     #[should_panic(expected = "more than MAX_CHANGED inputs changed")]
     fn an_update_of_more_than_max_changed_inputs_panics() {

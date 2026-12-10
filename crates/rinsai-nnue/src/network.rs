@@ -767,8 +767,7 @@ mod tests {
     /// The network is built here rather than read, with no feature transformer
     /// columns, since no input is active.
     ///
-    /// Sabotage: shorten the buffer of the accumulator's clipped halves, or of
-    /// either hidden layer's outputs, by one, and this fails.
+    /// Sabotage: shorten any of [`Activations`]' buffers by one and this fails.
     #[test]
     fn the_forward_pass_holds_the_widest_network() {
         let network = Network {
@@ -868,10 +867,12 @@ mod tests {
     /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
-    /// Sabotage: read the hidden layers' rows as columns, lower the hidden
-    /// layers' ceiling by one, shift by 5 or by 7, round the hidden layers'
-    /// shift to nearest, drop the output bias, or round the output down, and
-    /// this fails.
+    /// Sabotage: lower the hidden layers' ceiling by one, shift by 5 or by 7,
+    /// or round the hidden layers' shift to nearest, in `scalar::activate`;
+    /// round the output down; or on AVX2, read the hidden layers' rows as
+    /// columns or drop the output bias in `avx2.rs` — and this fails. Those
+    /// two in `scalar.rs` pass here on an AVX2 machine, which never runs
+    /// them, and fail the parity test.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);
@@ -924,8 +925,9 @@ mod tests {
     /// The output reads every output of a second hidden layer wider than the
     /// first.
     ///
-    /// Sabotage: size the second hidden layer's buffer by the first's width
-    /// and this fails.
+    /// Sabotage: on AVX2, size the second hidden layer's activations by the
+    /// first's width in `avx2.rs` and this fails. The same in `scalar.rs`
+    /// passes here on an AVX2 machine and fails the parity test.
     #[test]
     fn the_output_reads_all_of_a_wider_second_layer() {
         let mut raw = Raw::zero(1, 1, 2);
