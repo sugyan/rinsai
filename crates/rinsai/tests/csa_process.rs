@@ -190,9 +190,7 @@ fn the_binary_plays_a_game_and_keeps_the_password_out_of_its_log() {
     assert!(stderr.contains("LOGIN tester ********"), "{stderr}");
 }
 
-/// `--eval-file`'s network is the one the engine plays with: `constant(123)`
-/// scores each first iteration at -123, and the log carries the `info` line
-/// of every move.
+/// `--eval-file`'s network is the one the engine plays with.
 #[test]
 fn the_binary_plays_with_the_network_it_is_given() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("csa-process-game.nnue");
