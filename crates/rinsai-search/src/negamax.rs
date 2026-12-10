@@ -1857,9 +1857,9 @@ mod tests {
     /// the verdict is asked for at the dispatch rather than inside the interior
     /// node.
     ///
-    /// Sabotage, verified on this fixture and impossible on a deeper one: move
-    /// the verdict from `child` to the top of `negamax` and depth 1 reports the
-    /// material balance, while every later iteration still reports the win.
+    /// Sabotage, verified on this fixture: move the verdict from `child` to the
+    /// top of `negamax` and depth 1 reports the material balance, while every
+    /// later iteration still reports the win.
     #[test]
     fn the_first_iteration_sees_the_repetition() {
         let (_, lines) = run(PERPETUAL_CHECK, depth(1));
