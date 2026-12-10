@@ -41,6 +41,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rinsai-selfplay"
+version = "0.1.0"
+dependencies = [
+ "rinsai-game",
+ "rinsai-search",
+ "shogi_core",
+]
+
+[[package]]
 name = "shogi_core"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
