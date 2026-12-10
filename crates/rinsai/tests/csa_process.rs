@@ -202,11 +202,14 @@ fn the_binary_plays_with_the_network_it_is_given() {
     assert!(stderr.contains(" score cp -123 "), "{stderr}");
 }
 
-/// A mistyped or missing setting is refused before the client connects: the
-/// port it is given has a listener, and nothing may reach it.
+/// A mistyped or missing setting, or one that is not UTF-8, is refused before
+/// the client connects: the port it is given has a listener, and nothing may
+/// reach it.
 ///
 /// Sabotage: dropping `--hash`'s bounds check fails this on the connection
-/// the client then makes.
+/// the client then makes. Reading the arguments after `--csa` with
+/// replacements fails it on stderr, which names a missing file; unwrapping
+/// them fails it on status 101.
 #[test]
 fn a_setting_the_client_cannot_use_exits_with_status_two() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
@@ -252,5 +255,25 @@ fn a_setting_the_client_cannot_use_exits_with_status_two() {
             "{extra:?} {password:?} connected"
         );
         assert_eq!(output.status.code(), Some(2), "{extra:?} {password:?}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let output = engine()
+            .args(base)
+            .args([OsStr::new("--eval-file"), OsStr::from_bytes(b"\xFF.nnue")])
+            .env("RINSAI_CSA_PASSWORD", "pw")
+            .output()
+            .expect("the engine runs");
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock),
+            "a path that is not UTF-8 connected"
+        );
+        assert_eq!(output.status.code(), Some(2), "a path that is not UTF-8");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("is not UTF-8"), "{stderr}");
     }
 }

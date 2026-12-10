@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io;
 use std::process::ExitCode;
 
@@ -6,10 +7,10 @@ use rinsai_search::NegamaxSearcher;
 fn main() -> ExitCode {
     // Anything unrecognised is a warning, not a refusal: an engine that will
     // not start is useless to an operator halfway through a tournament.
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--version" | "-V" => {
+        match arg.to_str() {
+            Some("--version" | "-V") => {
                 // A direct write to stdout, legitimate for the same reason
                 // `bench` is: no protocol is running and the process exits when
                 // this returns. Everything a *session* writes goes through
@@ -23,12 +24,13 @@ fn main() -> ExitCode {
             }
             // `bench [depth]`, the search analogue of perft. It ends the
             // process, so it can never overlap a session.
-            "bench" => {
+            Some("bench") => {
                 let depth = match args.next() {
                     None => rinsai::bench::BENCH_DEPTH,
-                    Some(value) => match value.parse() {
-                        Ok(depth) => depth,
-                        Err(_) => {
+                    Some(value) => match value.to_str().and_then(|v| v.parse().ok()) {
+                        Some(depth) => depth,
+                        None => {
+                            let value = value.to_string_lossy();
                             eprintln!("rinsai: bench: `{value}` is not a depth");
                             return ExitCode::FAILURE;
                         }
@@ -43,8 +45,15 @@ fn main() -> ExitCode {
             // A CSA client instead of USI on stdio. Strict where USI is lenient:
             // a client left running on a mistyped setting plays games nobody
             // meant, so every argument after this one must be understood.
-            "--csa" => {
-                let rest: Vec<String> = args.collect();
+            Some("--csa") => {
+                let rest: Vec<String> = match args.map(OsString::into_string).collect() {
+                    Ok(rest) => rest,
+                    Err(arg) => {
+                        let arg = arg.to_string_lossy();
+                        eprintln!("rinsai: csa: `{arg}` is not UTF-8");
+                        return ExitCode::from(rinsai::csa::CONFIG_ERROR_STATUS);
+                    }
+                };
                 let password = std::env::var(rinsai::csa::PASSWORD_ENV).ok();
                 return match rinsai::csa::Config::from_args(&rest, password) {
                     Ok(config) => {
@@ -56,7 +65,10 @@ fn main() -> ExitCode {
                     }
                 };
             }
-            other => eprintln!("rinsai: ignoring unrecognised argument `{other}`"),
+            _ => {
+                let arg = arg.to_string_lossy();
+                eprintln!("rinsai: ignoring unrecognised argument `{arg}`");
+            }
         }
     }
 
