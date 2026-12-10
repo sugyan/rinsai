@@ -231,8 +231,8 @@ mod tests {
     /// ⚠️ **No sabotage note, because none of the obvious mutations reach it.**
     /// `measure` builds a fresh searcher per call, so anything that changes both
     /// runs alike — dropping the `new_game`, resizing the table — leaves the two
-    /// vectors equal; that one is caught by the frozen counts above. What this
-    /// covers is a search seeded from something outside its inputs.
+    /// vectors equal. What this covers is a search seeded from something
+    /// outside its inputs.
     #[test]
     fn the_bench_is_deterministic() {
         assert_eq!(counts(3, None), counts(3, None));

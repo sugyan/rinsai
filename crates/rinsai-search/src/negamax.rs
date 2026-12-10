@@ -2405,7 +2405,7 @@ mod tests {
     /// Sabotage, both directions: give root move 0 `budget` rather than
     /// `first_move`, which fails the precondition below along with the two
     /// tests above; or give `first_move` to every root move, which fails
-    /// `floor < whole` here and nowhere else.
+    /// `floor < whole` here.
     #[test]
     fn a_node_limit_is_honoured_inside_a_quiescence_subtree() {
         assert_the_relief_spans_a_poll();
@@ -2977,7 +2977,7 @@ mod tests {
     /// before its turn comes. All three properties are asserted.
     ///
     /// Sabotage: pass `false` for `in_check` at the reduction's call and this
-    /// goes red, with `rinsai`'s two `bench` tests.
+    /// goes red, with `rinsai`'s frozen material counts.
     #[test]
     fn an_evasion_is_never_reduced() {
         /// Whether `mv` neither captures, promotes nor gives check on `board`.
