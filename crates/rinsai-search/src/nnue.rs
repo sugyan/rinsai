@@ -479,7 +479,6 @@ mod tests {
         }
     }
 
-    /// The first two rows would read as a repetition and as a mate unclamped.
     #[test]
     fn an_evaluation_is_kept_inside_the_evaluation_band() {
         let board = Position::startpos();

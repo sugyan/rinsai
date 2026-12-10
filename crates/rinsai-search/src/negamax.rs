@@ -64,7 +64,7 @@ const MOVE_HORIZON: u32 = 45;
 /// unless `DeliveryMargin` says otherwise.
 pub const DEFAULT_DELIVERY_MARGIN_MS: u64 = 30;
 
-/// How often the search asks whether it is out of budget.
+/// How often a search by material asks whether it is out of budget.
 ///
 /// The conventional starting point, inherited and **untuned**.
 ///
@@ -606,6 +606,12 @@ impl<C: Clock> NegamaxSearcher<C> {
         }
     }
 
+    /// Whether the node just counted asks the budget: every node of a search
+    /// that reads a network, every [`POLL_INTERVAL_NODES`]th by material.
+    fn polls(&self) -> bool {
+        self.evaluator() == Evaluator::Network || self.nodes.is_multiple_of(POLL_INTERVAL_NODES)
+    }
+
     /// The static evaluation of `board`, the position at `ply`.
     fn evaluate(&self, board: &Position, ply: usize) -> Score {
         match self.network() {
@@ -628,7 +634,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         }
     }
 
-    /// At every node below the root that may evaluate, before it does.
+    /// At every node below the root, before it evaluates, moves or passes.
     fn enter(&mut self, ply: usize, board: &Position) {
         if let Some(nnue) = self.network_mut() {
             nnue.enter(ply, board);
@@ -735,8 +741,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         if self.stopped {
             return Score::ZERO;
         }
-        if self.nodes.is_multiple_of(POLL_INTERVAL_NODES) && budget.expired(self.nodes, &self.clock)
-        {
+        if self.polls() && budget.expired(self.nodes, &self.clock) {
             self.stopped = true;
             return Score::ZERO;
         }
@@ -1031,8 +1036,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         if self.stopped {
             return Score::ZERO;
         }
-        if self.nodes.is_multiple_of(POLL_INTERVAL_NODES) && budget.expired(self.nodes, &self.clock)
-        {
+        if self.polls() && budget.expired(self.nodes, &self.clock) {
             self.stopped = true;
             return Score::ZERO;
         }
@@ -1200,9 +1204,10 @@ impl<C: Clock> Searcher for NegamaxSearcher<C> {
         self.nodes = 0;
         self.seldepth = 0;
         self.stopped = false;
-        // The table is *not* reset here — see the field. What this does is
-        // age it, so entries from the previous `go` still answer probes but
-        // lose every replacement contest against this search's own.
+        // Ages the table, so entries from the previous `go` still answer
+        // probes but lose every replacement contest against this search's own
+        // — or empties it, when a new network left it stale. ⚠️ After
+        // `started`, so the emptying is charged to this `go`.
         self.tt.new_search();
         // Not redundant with the per-ply truncation: a panic caught by
         // `search::worker` unwinds past every one of those, and the worker
@@ -1351,10 +1356,9 @@ impl<C: Clock> Searcher for NegamaxSearcher<C> {
         self.margin = margin;
     }
 
-    /// ⚠️ **Clears the table**, whose scores another evaluation filed.
     fn set_network(&mut self, network: Option<Arc<Network>>) {
         self.nnue = network.map(Nnue::new);
-        self.tt.clear();
+        self.tt.mark_stale();
     }
 }
 
@@ -3706,8 +3710,7 @@ mod tests {
 
     /// A root without both kings is searched by material with a network set,
     /// exactly as by a searcher without one, and the next root with both
-    /// kings reads the network again: `constant(123)` scores a depth-1 search
-    /// at -123.
+    /// kings reads the network again.
     #[test]
     fn a_root_without_both_kings_is_searched_by_material() {
         let args = "sfen 4k4/9/9/9/9/9/9/9/9 b R 1";
@@ -3722,17 +3725,26 @@ mod tests {
     }
 
     /// A network set between searches is read by the next one as if it had
-    /// been the searcher's first, the table emptied of what the last one
-    /// filed; `None` goes back to material.
+    /// been the searcher's first: that search, not the setting, empties the
+    /// table of what the last one filed. `None` goes back to material.
+    ///
+    /// Sabotage: clear the table in `set_network` and the `hashfull` assertion
+    /// fails; drop the stale clear from `Table::new_search` and the comparison
+    /// with `fresh` fails.
     #[test]
     fn a_new_network_replaces_the_old_one_entirely() {
         let a = Raw::random(&mut Rng::new(4), 8, 4, 4);
         let b = Raw::random(&mut Rng::new(5), 8, 4, 4);
         let mut swapped = networked(&a);
         let first = report(&mut swapped, "startpos", depth(5));
-        assert!(swapped.tt.hashfull() > 0, "the first search filed nothing");
+        let filed = swapped.tt.hashfull();
+        assert!(filed > 0, "the first search filed nothing");
         swapped.set_network(Some(Arc::new(b.load())));
-        assert_eq!(swapped.tt.hashfull(), 0, "the table outlived its network");
+        assert_eq!(
+            swapped.tt.hashfull(),
+            filed,
+            "setting a network emptied the table itself"
+        );
 
         let fresh = report(&mut networked(&b), "startpos", depth(5));
         assert_ne!(first, fresh, "the two networks search alike");
@@ -3800,6 +3812,32 @@ mod tests {
         assert!(
             field(network, "nodes") > field(material, "nodes"),
             "{network} against {material}"
+        );
+    }
+
+    /// A search reading a network stops before the next multiple of
+    /// [`POLL_INTERVAL_NODES`] past its node limit. **The limit is what makes
+    /// it able to fail**: it is not itself a multiple, which is asserted.
+    ///
+    /// Sabotage: drop `polls`'s network arm and the search runs on to that
+    /// multiple.
+    #[test]
+    fn a_network_search_sees_its_node_limit_before_a_poll_interval() {
+        const LIMIT: u64 = 1_500;
+        assert!(
+            !LIMIT.is_multiple_of(POLL_INTERVAL_NODES),
+            "a search by material stops at {LIMIT} too"
+        );
+        let mut searcher = networked(&Raw::constant(0));
+        let limits = Limits {
+            nodes: Some(LIMIT),
+            ..Limits::default()
+        };
+        let _ = searcher.search(&job(game("startpos"), limits), &SilentSink);
+        let nodes = searcher.nodes();
+        assert!(
+            (LIMIT..LIMIT.next_multiple_of(POLL_INTERVAL_NODES)).contains(&nodes),
+            "{nodes} nodes against a limit of {LIMIT}"
         );
     }
 }
