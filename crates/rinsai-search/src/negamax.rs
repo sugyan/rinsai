@@ -2277,7 +2277,7 @@ mod tests {
     ///
     /// Sabotage: return `Score::mated_in(ply)` when the *capture* list is empty
     /// rather than only when the evasion list is, and the engine announces mate
-    /// in every quiet position it reaches — a mate it invented.
+    /// on two lone kings — a mate it invented.
     #[test]
     fn quiescence_only_claims_mate_when_it_generated_every_move() {
         for d in 1..=4 {
