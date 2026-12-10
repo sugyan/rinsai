@@ -10,8 +10,13 @@ __pycache__/
 /nets/
 
 # Self-play data runs to tens of GB per generation and lives in object storage.
-# The shard manifests are committed; the shards are not.
-/data/
+# The shard manifests are committed; the shards are not. The children of /data/
+# are ignored rather than /data/ itself, so the negations can reach inside it.
+/data/*
+!/data/selfplay/
+/data/selfplay/**
+!/data/selfplay/**/
+!/data/selfplay/**/manifest-*.txt
 
 # Paths to GPL sparring binaries in the local-only ../benchmarks repository.
 # tools/opponents.toml.example is committed; the real one is local.

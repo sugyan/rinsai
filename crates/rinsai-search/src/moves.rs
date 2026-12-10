@@ -340,6 +340,9 @@ impl Default for MoveBuf {
 ///
 /// `position.legal_moves().contains(&mv)` is the obviously-correct version; it
 /// allocates, and is kept as the test oracle rather than used here.
+///
+/// Caller outside this crate: `rinsai-selfplay verify`, which checks every
+/// record's move with it.
 #[must_use]
 pub fn is_legal(position: &Position, mv: Move) -> bool {
     position
