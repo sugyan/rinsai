@@ -5,7 +5,10 @@
 //! searched position is written as a fixed-length [`record`] labelled with the
 //! search's score, the move played and the game's result.
 
+pub mod config;
+pub mod manifest;
 mod play;
 pub mod record;
 mod rng;
+pub mod run;
 mod sha256;

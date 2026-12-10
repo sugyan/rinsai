@@ -185,6 +185,9 @@ mod tests {
     use super::*;
 
     /// The FIPS 180-2 examples: one block, two blocks, and a million `a`s.
+    ///
+    /// Sabotage: changing `K[1]` from `0x7137_4491` to `0x7137_4490` turned
+    /// this red.
     #[test]
     fn the_standard_examples_hash_to_their_published_digests() {
         assert_eq!(
