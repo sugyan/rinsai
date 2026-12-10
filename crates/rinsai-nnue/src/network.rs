@@ -49,6 +49,18 @@ const MAX_L1: usize = 2048;
 /// The most outputs either hidden layer may declare.
 const MAX_HIDDEN: usize = 128;
 
+/// The length of a file whose layers are `l1`, `l2` and `l3` wide.
+const fn file_bytes(l1: usize, l2: usize, l3: usize) -> usize {
+    HEADER_BYTES
+        + 2 * (l1 + INPUT_DIM * l1)
+        + (4 * l2 + l2 * 2 * l1)
+        + (4 * l3 + l3 * l2)
+        + (4 + l3)
+}
+
+/// The longest file [`load_network`] accepts.
+pub const MAX_FILE_BYTES: usize = file_bytes(MAX_L1, MAX_HIDDEN, MAX_HIDDEN);
+
 /// A network [`load_network`] accepted, and so one whose every sum stays in
 /// range on a position within one shogi set.
 pub struct Network {
@@ -227,11 +239,7 @@ pub fn load_network(bytes: &[u8]) -> Result<Network, LoadError> {
         });
     }
 
-    let expected = HEADER_BYTES
-        + 2 * (l1 + INPUT_DIM * l1)
-        + (4 * l2 + l2 * 2 * l1)
-        + (4 * l3 + l3 * l2)
-        + (4 + l3);
+    let expected = file_bytes(l1, l2, l3);
     if bytes.len() != expected {
         return Err(LoadError::Length {
             expected,

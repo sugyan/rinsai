@@ -111,13 +111,9 @@ impl Searcher for CapturingSearcher {
     }
 }
 
-fn drive<S: Searcher + 'static>(searcher: S, script: &str) -> Vec<String> {
+fn drive<S: Searcher + 'static>(searcher: S, script: impl AsRef<[u8]>) -> Vec<String> {
     let buf = SharedBuf(Arc::new(Mutex::new(Vec::new())));
-    rinsai::usi::run(
-        Cursor::new(script.as_bytes().to_vec()),
-        buf.clone(),
-        searcher,
-    );
+    rinsai::usi::run(Cursor::new(script.as_ref().to_vec()), buf.clone(), searcher);
     let bytes = buf.0.lock().unwrap().clone();
     String::from_utf8(bytes)
         .expect("the engine only writes UTF-8")
@@ -137,7 +133,7 @@ fn dialogue(script: &str) -> Vec<String> {
 
 /// Runs a script against a recording searcher, returning the transcript and
 /// what the searcher saw.
-fn dialogue_capturing(script: &str, block: bool) -> (Vec<String>, Recorded) {
+fn dialogue_capturing(script: impl AsRef<[u8]>, block: bool) -> (Vec<String>, Recorded) {
     let recorded = Recorded::default();
     let lines = drive(
         CapturingSearcher {
@@ -249,7 +245,7 @@ fn moves_with_a_promotion_are_applied() {
 fn drops_take_the_side_to_move_colour() {
     let args = "sfen 9/9/9/9/9/9/9/9/K7k b Rp 1 moves R*9a P*9b";
     let (lines, recorded) =
-        dialogue_capturing(&format!("position {args}\ngo movetime 1\nquit\n"), false);
+        dialogue_capturing(format!("position {args}\ngo movetime 1\nquit\n"), false);
     assert!(!lines.iter().any(|l| l.contains("error:")), "{lines:?}");
 
     // Compared against a position built independently rather than an SFEN
@@ -517,22 +513,27 @@ fn setoption_delivery_margin_reaches_the_searcher() {
     );
 }
 
-/// `EvalFile` reaches the searcher at `isready` rather than at `setoption`,
-/// and only when it names another file than the one sent last; `<empty>` and
-/// an empty value both go back to material.
+/// `EvalFile` reaches the searcher at the first `isready` after each
+/// `setoption` of it, the same value again included, and at no other;
+/// `<empty>` and an empty value both go back to material.
+///
+/// Sabotage: leave `eval_file_unsent` unset on `setoption` and nothing reaches
+/// the searcher; never clear it after a delivery and the bare second `isready`
+/// delivers again.
 #[test]
-fn an_eval_file_reaches_the_searcher_at_isready_once_per_change() {
+fn an_eval_file_reaches_the_searcher_at_the_isready_after_each_setoption() {
     let one = network_file("usi-conformance-once-1.nnue", &Raw::constant(1));
     let two = network_file("usi-conformance-once-2.nnue", &Raw::constant(2));
     let (_, recorded) = dialogue_capturing(
-        &format!("usi\nsetoption name EvalFile value {one}\nquit\n"),
+        format!("usi\nsetoption name EvalFile value {one}\nquit\n"),
         false,
     );
     assert_eq!(recorded.networks(), vec![], "sent before `isready`");
 
     let (lines, recorded) = dialogue_capturing(
-        &format!(
+        format!(
             "setoption name EvalFile value {one}\nisready\nisready\n\
+             setoption name EvalFile value {one}\nisready\n\
              setoption name EvalFile value {two}\nisready\n\
              setoption name EvalFile value <empty>\nisready\n\
              setoption name EvalFile value {one}\nisready\n\
@@ -540,10 +541,10 @@ fn an_eval_file_reaches_the_searcher_at_isready_once_per_change() {
         ),
         false,
     );
-    assert_eq!(lines.iter().filter(|l| *l == "readyok").count(), 6);
+    assert_eq!(lines.iter().filter(|l| *l == "readyok").count(), 7);
     assert_eq!(
         recorded.networks(),
-        vec![Some(1), Some(2), None, Some(1), None]
+        vec![Some(1), Some(1), Some(2), None, Some(1), None]
     );
     assert!(!lines.iter().any(|l| l.contains("error")), "{lines:?}");
 }
@@ -551,6 +552,9 @@ fn an_eval_file_reaches_the_searcher_at_isready_once_per_change() {
 /// A file that cannot be read is reported on the wire, still answered with
 /// `readyok`, and leaves the searcher's network as it was; the next `isready`
 /// tries it again.
+///
+/// Sabotage: clear `eval_file_unsent` before loading and the retry at the bare
+/// `isready` goes unreported.
 #[test]
 fn an_eval_file_that_cannot_be_read_is_reported_and_reaches_nobody() {
     let one = network_file("usi-conformance-unread-1.nnue", &Raw::constant(1));
@@ -560,7 +564,7 @@ fn an_eval_file_that_cannot_be_read_is_reported_and_reaches_nobody() {
     let missing = scratch.join("usi-conformance-unread-missing.nnue");
     let _ = std::fs::remove_file(&missing);
     let (lines, recorded) = dialogue_capturing(
-        &format!(
+        format!(
             "setoption name EvalFile value {one}\nisready\n\
              setoption name EvalFile value {}\nisready\nisready\n\
              setoption name EvalFile value {}\nisready\nquit\n",
@@ -578,19 +582,33 @@ fn an_eval_file_that_cannot_be_read_is_reported_and_reaches_nobody() {
     assert_eq!(recorded.networks(), vec![Some(1)]);
 }
 
-/// The network a file holds is the one the search evaluates with:
-/// `constant(123)` scores a depth-1 search at -123.
+/// An `EvalFile` sent in bytes that are not UTF-8 is reported at `isready`
+/// and loads nothing, though a file has the name they decode to; that name
+/// sent in UTF-8 loads.
+///
+/// Sabotage: skip `deliver_network`'s `eval_file_lossy` check, or never record
+/// it, and nothing is reported; record it only for a lossy line and the UTF-8
+/// `setoption` is refused as well.
 #[test]
-fn the_search_evaluates_with_the_eval_file_network() {
-    let path = network_file("usi-conformance-search.nnue", &Raw::constant(123));
-    let lines = dialogue(&format!(
-        "setoption name EvalFile value {path}\nisready\nposition startpos\ngo depth 1\nquit\n"
-    ));
-    let info = lines
+fn an_eval_file_that_did_not_arrive_as_utf8_reaches_nobody() {
+    let decoded = network_file("usi-conformance-lossy-\u{FFFD}.nnue", &Raw::constant(1));
+    let (head, tail) = decoded
+        .split_once('\u{FFFD}')
+        .expect("the name holds a replacement character");
+    let mut script = format!("setoption name EvalFile value {head}").into_bytes();
+    script.push(0xFF);
+    script.extend_from_slice(
+        format!("{tail}\nisready\nsetoption name EvalFile value {decoded}\nisready\nquit\n")
+            .as_bytes(),
+    );
+    let (lines, recorded) = dialogue_capturing(script, false);
+    assert_eq!(lines.iter().filter(|l| *l == "readyok").count(), 2);
+    let reported = lines
         .iter()
-        .rfind(|l| l.starts_with("info depth"))
-        .expect("an info line");
-    assert!(info.contains(" score cp -123 "), "{info}");
+        .filter(|l| l.starts_with("info string error: EvalFile "))
+        .count();
+    assert_eq!(reported, 1, "{lines:?}");
+    assert_eq!(recorded.networks(), vec![Some(1)]);
 }
 
 /// A value the spin bounds reject changes nothing and reaches nobody. Without
@@ -672,7 +690,7 @@ fn a_position_line_longer_than_a_long_game_is_accepted() {
     let moves = "5i5h 5a5b 5h5i 5b5a ".repeat(2 * FLOODGATE_MAX_PLIES / 4);
     let args = format!("startpos moves {moves}7g7f");
     let (lines, recorded) =
-        dialogue_capturing(&format!("position {args}\ngo movetime 1\nquit\n"), false);
+        dialogue_capturing(format!("position {args}\ngo movetime 1\nquit\n"), false);
     assert!(!lines.iter().any(|l| l.contains("error:")), "{lines:?}");
     let expected = Game::from_usi_position(&args).expect("the fixture parses");
     assert_eq!(recorded.jobs()[0].2, expected.sfen());

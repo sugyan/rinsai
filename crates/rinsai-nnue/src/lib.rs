@@ -15,4 +15,4 @@ pub mod testing;
 
 pub use accumulator::Accumulator;
 pub use features::{INPUT_DIM, MAX_ACTIVE, active_features, board_index, hand_index};
-pub use network::{LoadError, Network, load_network};
+pub use network::{LoadError, MAX_FILE_BYTES, Network, load_network};

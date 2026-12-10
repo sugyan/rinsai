@@ -7,10 +7,32 @@
 //! is invisible to every in-process test.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
+
+use rinsai_nnue::testing::Raw;
 
 fn engine() -> Command {
     Command::new(env!("CARGO_BIN_EXE_rinsai"))
+}
+
+/// The lines `stdout` gives up to and including the first that starts with
+/// `marker`, read as they arrive.
+fn read_until(marker: &str, stdout: &mut impl BufRead) -> Vec<String> {
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        let read = stdout
+            .read_line(&mut line)
+            .expect("the engine writes UTF-8");
+        assert_ne!(read, 0, "the engine closed stdout before `{marker}`");
+        let line = line.trim_end().to_owned();
+        let done = line.starts_with(marker);
+        lines.push(line);
+        if done {
+            return lines;
+        }
+    }
 }
 
 #[test]
@@ -81,23 +103,6 @@ fn a_scripted_game_over_real_pipes() {
 
     let mut stdin = child.stdin.take().expect("stdin was piped");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout was piped"));
-
-    let read_until = |marker: &str, stdout: &mut BufReader<_>| -> Vec<String> {
-        let mut lines = Vec::new();
-        loop {
-            let mut line = String::new();
-            let read = stdout
-                .read_line(&mut line)
-                .expect("the engine writes UTF-8");
-            assert_ne!(read, 0, "the engine closed stdout before `{marker}`");
-            let line = line.trim_end().to_owned();
-            let done = line.starts_with(marker);
-            lines.push(line);
-            if done {
-                return lines;
-            }
-        }
-    };
 
     writeln!(stdin, "usi").expect("the engine is listening");
     let handshake = read_until("usiok", &mut stdout);
@@ -170,10 +175,44 @@ fn a_scripted_game_over_real_pipes() {
     );
 }
 
+/// The network a file holds is the one the search evaluates with. It waits
+/// for `bestmove` before `quit`, as a GUI does: `quit` stops the search.
+///
+/// Sabotage: have `NegamaxSearcher::set_network` drop the network and the
+/// score is material's.
+#[test]
+fn the_search_evaluates_with_the_eval_file_network() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("usi-process-search.nnue");
+    std::fs::write(&path, Raw::constant(123).encode()).expect("the scratch directory is writable");
+    let mut child = engine()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the engine binary runs");
+    let mut stdin = child.stdin.take().expect("stdin was piped");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout was piped"));
+
+    writeln!(stdin, "setoption name EvalFile value {}", path.display())
+        .expect("the engine is listening");
+    writeln!(stdin, "isready").expect("the engine is listening");
+    read_until("readyok", &mut stdout);
+    writeln!(stdin, "position startpos").expect("the engine is listening");
+    writeln!(stdin, "go depth 1").expect("the engine is listening");
+    let answer = read_until("bestmove", &mut stdout);
+    let info = answer
+        .iter()
+        .rfind(|l| l.starts_with("info depth"))
+        .expect("an info line");
+    assert!(info.contains(" score cp -123 "), "{info}");
+
+    writeln!(stdin, "quit").expect("the engine is listening");
+    drop(stdin);
+    assert!(child.wait().expect("the engine exits").success());
+}
+
 /// A non-UTF-8 byte on stdin must not end the engine.
 ///
-/// See `usi::run` for why. This has to be a process test — the bytes never
-/// survive a `&str` fixture.
+/// See `usi::run` for why.
 /// Sabotage: restore `for line in input.lines()` and the second `readyok`
 /// never arrives.
 #[test]
