@@ -3815,29 +3815,28 @@ mod tests {
         );
     }
 
-    /// A search reading a network stops before the next multiple of
-    /// [`POLL_INTERVAL_NODES`] past its node limit. **The limit is what makes
-    /// it able to fail**: it is not itself a multiple, which is asserted.
+    /// A search reading a network stops at the node that reaches its node
+    /// limit. **The limit is what makes it able to fail**: a search by
+    /// material passes it, which is asserted.
     ///
-    /// Sabotage: drop `polls`'s network arm and the search runs on to that
-    /// multiple.
+    /// Sabotage: drop `polls`'s network arm, or put `qsearch`'s poll back on
+    /// the interval, and the network search passes the limit too. `negamax`'s
+    /// poll on the interval leaves this green.
     #[test]
-    fn a_network_search_sees_its_node_limit_before_a_poll_interval() {
-        const LIMIT: u64 = 1_500;
-        assert!(
-            !LIMIT.is_multiple_of(POLL_INTERVAL_NODES),
-            "a search by material stops at {LIMIT} too"
-        );
-        let mut searcher = networked(&Raw::constant(0));
+    fn a_network_search_stops_at_the_node_that_reaches_its_limit() {
+        const LIMIT: u64 = 10;
         let limits = Limits {
             nodes: Some(LIMIT),
             ..Limits::default()
         };
-        let _ = searcher.search(&job(game("startpos"), limits), &SilentSink);
-        let nodes = searcher.nodes();
+        let mut material = searcher();
+        let _ = material.search(&job(game("startpos"), limits), &SilentSink);
         assert!(
-            (LIMIT..LIMIT.next_multiple_of(POLL_INTERVAL_NODES)).contains(&nodes),
-            "{nodes} nodes against a limit of {LIMIT}"
+            material.nodes() > LIMIT,
+            "a search by material stops at {LIMIT} too"
         );
+        let mut networked = networked(&Raw::constant(0));
+        let _ = networked.search(&job(game("startpos"), limits), &SilentSink);
+        assert_eq!(networked.nodes(), LIMIT);
     }
 }

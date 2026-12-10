@@ -210,6 +210,41 @@ fn the_search_evaluates_with_the_eval_file_network() {
     assert!(child.wait().expect("the engine exits").success());
 }
 
+/// An argument that is not UTF-8 is warned about like any other the engine
+/// does not know, and the session runs.
+///
+/// Sabotage: unwrap the argument as UTF-8 in `main`'s catch-all arm and the
+/// engine panics.
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf8_is_ignored_with_a_warning() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut child = engine()
+        .arg(OsStr::from_bytes(b"\xFF"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the engine binary runs");
+    child
+        .stdin
+        .take()
+        .expect("stdin was piped")
+        .write_all(b"usi\nquit\n")
+        .expect("the engine is listening");
+    let output = child.wait_with_output().expect("the engine exits");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.lines().any(|l| l == "usiok"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ignoring unrecognised argument"),
+        "{stderr}"
+    );
+}
+
 /// A non-UTF-8 byte on stdin must not end the engine.
 ///
 /// See `usi::run` for why.

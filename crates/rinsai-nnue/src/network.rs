@@ -607,6 +607,36 @@ mod tests {
         assert_eq!(load_network(&longer).err(), Some(length(bytes.len() + 1)));
     }
 
+    /// [`MAX_FILE_BYTES`] is the length the loader asks of the widest header it
+    /// accepts.
+    ///
+    /// Sabotage: subtract one from `MAX_FILE_BYTES` and this fails.
+    #[test]
+    fn the_longest_file_is_the_one_the_widest_header_asks_for() {
+        let word = |n: usize| u32::try_from(n).expect("fits");
+        let mut header = MAGIC.to_vec();
+        for value in [
+            VERSION,
+            HALFKP,
+            word(INPUT_DIM),
+            word(MAX_L1),
+            word(MAX_HIDDEN),
+            word(MAX_HIDDEN),
+        ] {
+            header.extend(value.to_le_bytes());
+        }
+        for term in [1_i32, 1] {
+            header.extend(term.to_le_bytes());
+        }
+        assert_eq!(
+            load_network(&header).err(),
+            Some(LoadError::Length {
+                expected: MAX_FILE_BYTES,
+                found: header.len()
+            })
+        );
+    }
+
     /// A layer's bias and weights, in magnitude and at a full activation, may
     /// sum to `i32::MAX` and no further, and so may the output once scaled to
     /// centipawns: a network right at that bound evaluates to `i32::MAX`.

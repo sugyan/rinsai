@@ -19,16 +19,21 @@ pub(crate) fn load(path: &Path) -> io::Result<Network> {
             "not a regular file",
         ));
     }
-    let limit = MAX_FILE_BYTES as u64;
-    if metadata.len() > limit {
+    check_length(metadata.len())?;
+    let capacity = usize::try_from(metadata.len()).unwrap_or(MAX_FILE_BYTES);
+    let bytes = read_at_most(File::open(path)?, MAX_FILE_BYTES as u64, capacity)?;
+    load_network(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Refuses a length past [`MAX_FILE_BYTES`].
+fn check_length(len: u64) -> io::Result<()> {
+    if len > MAX_FILE_BYTES as u64 {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
-            format!("{} bytes, longer than any network", metadata.len()),
+            format!("{len} bytes, longer than any network"),
         ));
     }
-    let capacity = usize::try_from(metadata.len()).unwrap_or(MAX_FILE_BYTES);
-    let bytes = read_at_most(File::open(path)?, limit, capacity)?;
-    load_network(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    Ok(())
 }
 
 /// What `reader` holds, cut one byte past `limit` so that a reader longer than
@@ -86,6 +91,18 @@ mod tests {
             .and_then(|file| file.set_len(MAX_FILE_BYTES as u64 + 1))
             .expect("the temporary directory takes a sparse file");
         let e = load(&scratch.0).expect_err("a file that long is no network");
+        assert_eq!(e.kind(), io::ErrorKind::FileTooLarge, "{e}");
+    }
+
+    /// The longest network's length passes, and one a byte longer is refused.
+    ///
+    /// Sabotage: refuse the longest network's length too and the first
+    /// assertion fails.
+    #[test]
+    fn the_length_check_passes_the_longest_network_and_refuses_one_byte_more() {
+        let longest = MAX_FILE_BYTES as u64;
+        assert!(check_length(longest).is_ok());
+        let e = check_length(longest + 1).expect_err("longer than any network");
         assert_eq!(e.kind(), io::ErrorKind::FileTooLarge, "{e}");
     }
 
