@@ -31,6 +31,20 @@ impl Backend {
         Self::Scalar
     }
 
+    /// `out` as `from`, with every one of `removed` taken off and every one of
+    /// `added` put on.
+    pub(crate) fn update(
+        self,
+        out: &mut [i16],
+        from: &[i16],
+        removed: &[&[i16]],
+        added: &[&[i16]],
+    ) {
+        match self {
+            Self::Scalar => scalar::update(out, from, removed, added),
+        }
+    }
+
     /// `out` as `bias` plus every one of `columns`.
     pub(crate) fn refresh<'a>(
         self,

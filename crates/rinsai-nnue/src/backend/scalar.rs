@@ -4,6 +4,27 @@
 use super::Layers;
 use crate::network::{ACTIVATION_MAX, MAX_HIDDEN, MAX_L1, WEIGHT_SHIFT};
 
+/// `out` as `from`, with every one of `removed` taken off and then every one
+/// of `added` put on.
+///
+/// ⚠️ Removals go first. Every partial sum is then over a subset of one of
+/// the two positions' inputs, which is what the network's bound covers;
+/// adding first can pass through more than [`MAX_ACTIVE`] inputs and overflow.
+///
+/// [`MAX_ACTIVE`]: crate::MAX_ACTIVE
+pub(crate) fn update(out: &mut [i16], from: &[i16], removed: &[&[i16]], added: &[&[i16]]) {
+    for (i, (out, &from)) in out.iter_mut().zip(from).enumerate() {
+        let mut value = from;
+        for column in removed {
+            value -= column[i];
+        }
+        for column in added {
+            value += column[i];
+        }
+        *out = value;
+    }
+}
+
 /// `out` as `bias` plus every one of `columns`.
 pub(crate) fn refresh<'a>(out: &mut [i16], bias: &[i16], columns: impl Iterator<Item = &'a [i16]>) {
     out.copy_from_slice(bias);

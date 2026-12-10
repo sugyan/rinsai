@@ -8,7 +8,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use rinsai_nnue::{Accumulator, Network, active_features, board_index, hand_index};
+use rinsai_nnue::{Accumulator, MAX_CHANGED, Network, active_features, board_index, hand_index};
 use shogi_core::{Color, Move, Piece, PieceKind};
 use shunsai::Position;
 
@@ -116,14 +116,15 @@ impl Nnue {
     /// recorded for `ply` reached, from the one at `ply - 1`.
     pub(crate) fn enter(&mut self, ply: usize, board: &Position) {
         let (parents, rest) = self.accumulators.split_at_mut(ply);
+        let parent = &parents[ply - 1];
         let accumulator = &mut rest[0];
-        accumulator.clone_from(&parents[ply - 1]);
         let Change::Move {
             mv,
             moved,
             captured,
         } = self.changes[ply]
         else {
+            accumulator.clone_from(parent);
             return;
         };
         let mover = moved.color();
@@ -167,7 +168,13 @@ impl Nnue {
                     );
                 }
             }
-            accumulator.update(&self.network, perspective, removed.get(), added.get());
+            accumulator.update_from(
+                parent,
+                &self.network,
+                perspective,
+                removed.get(),
+                added.get(),
+            );
         }
     }
 
@@ -223,10 +230,10 @@ fn refresh(network: &Network, accumulator: &mut Accumulator, board: &Position, p
     );
 }
 
-/// The at most two inputs one move turns off, or on, in one view.
+/// The inputs one move turns off, or on, in one view.
 #[derive(Default)]
 struct Inputs {
-    inputs: [usize; 2],
+    inputs: [usize; MAX_CHANGED],
     len: usize,
 }
 

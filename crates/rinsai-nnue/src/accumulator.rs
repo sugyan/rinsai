@@ -4,6 +4,11 @@ use shogi_core::Color;
 
 use crate::network::Network;
 
+/// The most inputs one move turns off, or on, in one view: a capture turns
+/// off the piece that moved and the piece it took, and turns on the piece
+/// where it arrived and the one that went into hand.
+pub const MAX_CHANGED: usize = 2;
+
 /// The feature transformer's output for both sides' views of one position: in
 /// each, the bias plus the column of every active input.
 ///
@@ -59,40 +64,53 @@ impl Accumulator {
         network.backend().refresh(half, network.ft_bias(), columns);
     }
 
-    /// Takes `perspective`'s half from one position to the next: the columns of
-    /// `removed` come off, then the columns of `added` go on.
+    /// Writes `perspective`'s half as `parent`'s, with the columns of
+    /// `removed` taken off and those of `added` put on: one move on from the
+    /// position `parent` holds.
     ///
-    /// ⚠️ Removals go first. Every partial sum is then over a subset of one of
-    /// the two positions' inputs, which is what the network's bound covers;
-    /// adding first can pass through more than [`MAX_ACTIVE`] inputs and
-    /// overflow.
+    /// ⚠️ Writes that half only. The other is whatever `self` held.
     ///
-    /// [`MAX_ACTIVE`]: crate::MAX_ACTIVE
-    pub fn update(
+    /// Panics on more than [`MAX_CHANGED`] inputs either way.
+    pub fn update_from(
         &mut self,
+        parent: &Accumulator,
         network: &Network,
         perspective: Color,
         removed: &[usize],
         added: &[usize],
     ) {
-        let half = self.half_mut(network, perspective);
-        for &feature in removed {
-            for (value, &weight) in half.iter_mut().zip(network.ft_column(feature)) {
-                *value -= weight;
-            }
+        assert!(
+            removed.len() <= MAX_CHANGED && added.len() <= MAX_CHANGED,
+            "more than MAX_CHANGED inputs changed"
+        );
+        let mut removed_columns = [&[][..]; MAX_CHANGED];
+        for (column, &feature) in removed_columns.iter_mut().zip(removed) {
+            *column = network.ft_column(feature);
         }
-        for &feature in added {
-            for (value, &weight) in half.iter_mut().zip(network.ft_column(feature)) {
-                *value += weight;
-            }
+        let mut added_columns = [&[][..]; MAX_CHANGED];
+        for (column, &feature) in added_columns.iter_mut().zip(added) {
+            *column = network.ft_column(feature);
         }
+        let from = parent.half(network, perspective);
+        network.backend().update(
+            self.half_mut(network, perspective),
+            from,
+            &removed_columns[..removed.len()],
+            &added_columns[..added.len()],
+        );
     }
 
     /// The side to move's half, then the other side's.
     pub(crate) fn halves(&self, network: &Network, side_to_move: Color) -> (&[i16], &[i16]) {
+        (
+            self.half(network, side_to_move),
+            self.half(network, side_to_move.flip()),
+        )
+    }
+
+    fn half(&self, network: &Network, perspective: Color) -> &[i16] {
         let width = self.width(network);
-        let half = |color: Color| &self.values[color.array_index() * width..][..width];
-        (half(side_to_move), half(side_to_move.flip()))
+        &self.values[perspective.array_index() * width..][..width]
     }
 
     fn half_mut(&mut self, network: &Network, perspective: Color) -> &mut [i16] {
@@ -119,6 +137,7 @@ mod tests {
     use shogi_core::{Piece, PieceKind, Square};
 
     use super::*;
+    use crate::backend::scalar;
     use crate::testing::{Raw, Rng, active, position};
     use crate::{INPUT_DIM, MAX_ACTIVE, board_index};
 
@@ -156,14 +175,17 @@ mod tests {
                     added.push(input);
                 }
             }
-            updated.update(&network, perspective, &removed, &added);
+            let parent = updated.clone();
+            updated.update_from(&parent, &network, perspective, &removed, &added);
             refreshed.refresh(&network, perspective, set.iter().copied());
             assert_eq!(updated, refreshed);
         }
     }
 
     /// At the bound, where a full set sums to exactly `i16::MAX`, a pawn's move
-    /// updates without overflowing.
+    /// updates without overflowing in the scalar code: the reference, and
+    /// every vector backend's tail. Vector lanes wrap, so the order cannot
+    /// overflow there.
     ///
     /// Sabotage: add before removing and this fails in debug, on an `i16`
     /// overflow, and passes in release.
@@ -184,13 +206,14 @@ mod tests {
         let pawn = Piece::new(PieceKind::Pawn, Color::Black);
         let at = |square| board_index(Color::Black, Square::SQ_5I, pawn, square);
         let (from, to) = (at(Square::SQ_7G), at(Square::SQ_7F));
-        accumulator.update(
-            &network,
-            Color::Black,
-            &[from.expect("a pawn")],
-            &[to.expect("a pawn")],
+        let mut out = [0];
+        scalar::update(
+            &mut out,
+            accumulator.half(&network, Color::Black),
+            &[network.ft_column(from.expect("a pawn"))],
+            &[network.ft_column(to.expect("a pawn"))],
         );
-        assert_eq!(accumulator.halves(&network, Color::Black), full);
+        assert_eq!(out, [i16::MAX]);
     }
 
     /// An accumulator read with a network of another width panics rather than
@@ -225,8 +248,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "an accumulator shaped for another network")]
     fn an_accumulator_is_updated_only_with_a_network_of_its_width() {
-        let mut accumulator = Accumulator::new(&Raw::zero(4, 1, 1).load());
-        accumulator.update(&Raw::zero(2, 1, 1).load(), Color::White, &[], &[0]);
+        let network = Raw::zero(4, 1, 1).load();
+        let parent = Accumulator::new(&network);
+        let mut accumulator = Accumulator::new(&network);
+        accumulator.update_from(&parent, &Raw::zero(2, 1, 1).load(), Color::White, &[], &[0]);
     }
 
     /// Every read of a column panics on an input past `INPUT_DIM`, saying so:
@@ -251,10 +276,12 @@ mod tests {
                     accumulator.refresh(&network, Color::Black, [input]);
                 }),
                 ("an update's removal", &|accumulator| {
-                    accumulator.update(&network, Color::Black, &[input], &[]);
+                    let parent = Accumulator::new(&network);
+                    accumulator.update_from(&parent, &network, Color::Black, &[input], &[]);
                 }),
                 ("an update's addition", &|accumulator| {
-                    accumulator.update(&network, Color::Black, &[], &[input]);
+                    let parent = Accumulator::new(&network);
+                    accumulator.update_from(&parent, &network, Color::Black, &[], &[input]);
                 }),
             ];
             for (read, run) in reads {
@@ -274,6 +301,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An update of more inputs than one move changes panics, saying so,
+    /// rather than dropping the ones past [`MAX_CHANGED`].
+    #[test]
+    #[should_panic(expected = "more than MAX_CHANGED inputs changed")]
+    fn an_update_of_more_than_max_changed_inputs_panics() {
+        let network = Raw::zero(2, 1, 1).load();
+        let parent = Accumulator::new(&network);
+        let mut accumulator = Accumulator::new(&network);
+        let added: Vec<usize> = (0..=MAX_CHANGED).collect();
+        accumulator.update_from(&parent, &network, Color::Black, &[], &added);
     }
 
     /// Copying an accumulator into one of the same network reuses that one's
