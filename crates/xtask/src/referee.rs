@@ -329,7 +329,7 @@ pub fn play_game(
                 let reason = match e {
                     EngineError::Timeout { .. } => EndReason::Timeout,
                     EngineError::Died { .. } | EngineError::Spawn(_) => EndReason::Died,
-                    EngineError::Protocol(_) => EndReason::Protocol,
+                    EngineError::Protocol(_) | EngineError::Reported(_) => EndReason::Protocol,
                 };
                 break (Winner::opponent_of(mover), reason, Some(e.to_string()));
             }
