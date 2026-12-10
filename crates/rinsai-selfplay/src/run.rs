@@ -384,7 +384,7 @@ pub fn verify(dir: &Path, shards: Option<Range<u64>>) -> Result<String, String> 
         if hasher.finish() != entry.sha256 {
             return Err(at("SHA-256 does not match the manifest".to_owned()));
         }
-        for (i, chunk) in bytes.chunks_exact(RECORD_BYTES).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<RECORD_BYTES>().0.iter().enumerate() {
             check_record(chunk).map_err(|e| at(format!("record {i}: {e}")))?;
         }
         records += entry.records;
@@ -398,8 +398,7 @@ pub fn verify(dir: &Path, shards: Option<Range<u64>>) -> Result<String, String> 
 /// Decodes one record and recomputes what the record states about its own
 /// position, through the search's implementation rather than the one
 /// `encode` used.
-fn check_record(chunk: &[u8]) -> Result<(), String> {
-    let bytes: &[u8; RECORD_BYTES] = chunk.try_into().map_err(|_| "short record")?;
+fn check_record(bytes: &[u8; RECORD_BYTES]) -> Result<(), String> {
     let r = record::decode(bytes).map_err(|e| e.to_string())?;
     let game = rinsai_search::Game::from_partial(r.position.clone()).map_err(|e| e.to_string())?;
     if game.in_check() != r.in_check {
@@ -435,10 +434,15 @@ pub fn dump(
             bytes.len()
         ));
     }
-    let chunks = bytes.chunks_exact(RECORD_BYTES).enumerate().skip(skip);
+    let chunks = bytes
+        .as_chunks::<RECORD_BYTES>()
+        .0
+        .iter()
+        .enumerate()
+        .skip(skip);
     for (i, chunk) in chunks.take(count.unwrap_or(usize::MAX)) {
-        let r = record::decode(chunk.try_into().expect("a whole record"))
-            .map_err(|e| format!("{}: record {i}: {e}", path.display()))?;
+        let r =
+            record::decode(chunk).map_err(|e| format!("{}: record {i}: {e}", path.display()))?;
         writeln!(
             out,
             "{}\t{}\t{}\t{}\t{}\t{}",

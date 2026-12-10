@@ -46,7 +46,6 @@ enum Command {
 
 /// Runs the command line `args`, the program name excluded: 0 on success,
 /// 1 on a failure, 2 on a usage error or a refusal.
-#[must_use]
 pub fn main(args: Vec<OsString>) -> ExitCode {
     let command = match parse(args) {
         Ok(command) => command,
