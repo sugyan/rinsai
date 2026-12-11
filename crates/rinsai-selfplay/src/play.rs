@@ -41,14 +41,15 @@ pub(crate) struct EnginePlayer {
 }
 
 impl EnginePlayer {
-    /// Refused when the table is not `hash_mb` MiB: the searcher silently
-    /// takes a smaller one, whose labels differ from the dataset's.
+    /// Refused unless the table is `hash_mb` MiB, at least one: the searcher
+    /// silently takes another size, whose labels can differ from the
+    /// dataset's.
     pub(crate) fn new(depth: u32, hash_mb: usize) -> Result<Self, String> {
         let searcher = NegamaxSearcher::with_hash_mb(hash_mb);
         let got = searcher.hash_mb();
-        if got != hash_mb {
+        if hash_mb == 0 || got != hash_mb {
             return Err(format!(
-                "a {hash_mb} MiB table is not available; got {got} MiB"
+                "a {hash_mb} MiB table was asked for; the searcher has {got} MiB"
             ));
         }
         Ok(Self {

@@ -438,11 +438,13 @@ impl NegamaxSearcher<RealClock> {
         Self::with_hash_mb(DEFAULT_HASH_MB)
     }
 
-    /// A searcher with a table of `mb` MiB.
+    /// A searcher with a table of up to `mb` MiB; [`Self::hash_mb`] says how
+    /// large.
     ///
-    /// Callers: `rinsai bench`, and every test that does not want a quarter of a
-    /// gigabyte. **Not `setoption name USI_Hash`** — that resizes the table
-    /// the worker's searcher already owns, through [`Searcher::set_hash_mb`].
+    /// Callers: `rinsai bench`, `rinsai-selfplay`'s players, and every test that
+    /// does not want a quarter of a gigabyte. **Not `setoption name USI_Hash`** —
+    /// that resizes the table the worker's searcher already owns, through
+    /// [`Searcher::set_hash_mb`].
     #[must_use]
     pub fn with_hash_mb(mb: usize) -> Self {
         Self::with_clock(mb, RealClock::new())
@@ -450,7 +452,7 @@ impl NegamaxSearcher<RealClock> {
 }
 
 impl<C: Clock> NegamaxSearcher<C> {
-    /// A searcher with a table of `mb` MiB, timed by `clock`.
+    /// A searcher with a table of up to `mb` MiB, timed by `clock`.
     ///
     /// Callers: [`Self::with_hash_mb`], which supplies a [`RealClock`], and this
     /// module's budget tests, which supply one they drive themselves.
@@ -493,8 +495,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         self.completed_score
     }
 
-    /// The table's real size in MiB: less than was asked for when that was not
-    /// a power of two or the allocator refused. Caller: `rinsai-selfplay`,
+    /// The table's real size in MiB, rounded down. Caller: `rinsai-selfplay`,
     /// which will not label positions with a table its manifest does not state.
     #[must_use]
     pub fn hash_mb(&self) -> usize {
@@ -2089,12 +2090,14 @@ mod tests {
     }
 
     /// The size reported is the table's, not the request's: three MiB rounds
-    /// down to two, and a size no allocator can give falls back.
+    /// down to two, and a size no allocator can give falls back to one.
     #[test]
     fn hash_mb_is_the_table_that_exists() {
-        assert_eq!(NegamaxSearcher::with_hash_mb(2).hash_mb(), 2);
+        for mb in [1, 2, 4] {
+            assert_eq!(NegamaxSearcher::with_hash_mb(mb).hash_mb(), mb);
+        }
         assert_eq!(NegamaxSearcher::with_hash_mb(3).hash_mb(), 2);
-        assert!(NegamaxSearcher::with_hash_mb(usize::MAX).hash_mb() < usize::MAX);
+        assert_eq!(NegamaxSearcher::with_hash_mb(usize::MAX).hash_mb(), 1);
     }
 
     #[test]

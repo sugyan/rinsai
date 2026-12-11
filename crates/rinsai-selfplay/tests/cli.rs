@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use rinsai_selfplay::config::GenConfig;
-use rinsai_selfplay::run::{GenerateOptions, generate};
+use rinsai_selfplay::run::{GenerateOptions, dump, generate};
 
 const BIN: &str = env!("CARGO_BIN_EXE_rinsai-selfplay");
 
@@ -80,14 +80,17 @@ fn verify_exits_0_on_a_fresh_run_and_1_once_corrupted() {
 }
 
 /// `dump | head` is a success: a reader that stops early is not a failure.
-/// The shard is grown past any pipe buffer, so the dump meets the closed pipe
-/// however the two processes are scheduled.
+/// The shard is grown until its dump outruns the largest default pipe buffer,
+/// so the dump meets the closed pipe however the two processes are scheduled.
 #[test]
 fn dump_into_a_closed_pipe_exits_0() {
     let dir = generated("dump");
     let record = fs::read(dir.join("shard-000000.bin")).expect("written")[..40].to_vec();
     let big = dir.join("big.bin");
-    fs::write(&big, record.repeat(10_000)).expect("writable");
+    fs::write(&big, record.repeat(30_000)).expect("writable");
+    let mut lines = Vec::new();
+    dump(&big, 0, None, &mut lines).expect("dumps");
+    assert!(lines.len() > 1 << 20, "{} bytes fit in a pipe", lines.len());
     let mut child = Command::new(BIN)
         .args(["dump", big.to_str().expect("UTF-8")])
         .stdout(Stdio::piped())

@@ -14,12 +14,16 @@ mod source_rev;
 
 fn main() {
     let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
-    // ⚠️ Without these, cargo reruns this only when this crate's own files
-    // change, and a binary rebuilt after a commit elsewhere keeps the old rev.
-    for path in watched(&dir) {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
-    let (rev, why) = match source_rev::source_rev(&dir) {
+    // ⚠️ A rev only with its watches: without them cargo reruns this for this
+    // crate's own files alone, and a binary rebuilt after a commit elsewhere
+    // would keep the old rev.
+    let built = watched(&dir).and_then(|paths| {
+        for path in paths {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+        source_rev::source_rev(&dir)
+    });
+    let (rev, why) = match built {
         Ok(rev) => (rev, String::new()),
         Err(why) => (String::new(), why.replace(['\r', '\n'], " ")),
     };
@@ -27,30 +31,33 @@ fn main() {
     println!("cargo:rustc-env=RINSAI_SELFPLAY_NO_REV={why}");
 }
 
-/// What the rev depends on: the commit checked out, the index, and the
-/// sources themselves. Empty outside a checkout.
-fn watched(dir: &Path) -> Vec<PathBuf> {
+/// What the rev depends on: the commit checked out, the index, the refs in
+/// either storage format, and the sources themselves.
+fn watched(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let args = [
         "rev-parse",
-        "--path-format=absolute",
-        "--git-dir",
+        "--absolute-git-dir",
         "--git-common-dir",
         "--show-toplevel",
     ];
-    let Ok(out) = source_rev::git(dir, &args, &[]) else {
-        return Vec::new();
+    let out = source_rev::git(dir, &args, &[])?;
+    let lines: Vec<&str> = out.lines().collect();
+    let [git_dir, common, top] = lines[..] else {
+        return Err(format!("git rev-parse printed {out:?}"));
     };
-    let lines: Vec<PathBuf> = out.lines().map(PathBuf::from).collect();
-    let Ok([git_dir, common, top]) = <[PathBuf; 3]>::try_from(lines) else {
-        return Vec::new();
-    };
+    if !Path::new(git_dir).is_absolute() {
+        return Err(format!("git rev-parse printed {out:?}"));
+    }
+    let (git_dir, common, top) = (PathBuf::from(git_dir), dir.join(common), PathBuf::from(top));
     let mut paths = vec![
         git_dir.join("HEAD"),
         git_dir.join("index"),
+        git_dir.join("reftable"),
         common.join("refs"),
         common.join("packed-refs"),
+        common.join("reftable"),
     ];
     paths.extend(source_rev::SOURCES.iter().map(|p| top.join(p)));
     paths.retain(|p| p.exists());
-    paths
+    Ok(paths)
 }

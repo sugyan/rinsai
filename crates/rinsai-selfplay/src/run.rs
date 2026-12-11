@@ -655,12 +655,13 @@ mod tests {
         assert!(verify(&dir.0, None).is_ok());
     }
 
-    /// A table smaller than the config states would label differently from
-    /// the dataset, so the run fails before its first game: three MiB rounds
-    /// down to two, and a size no allocator gives falls back.
+    /// A table other than the config states can label differently from the
+    /// dataset, so the run fails before its first game: zero still gets a
+    /// slot, three MiB rounds down to two, and a size no allocator gives
+    /// falls back.
     #[test]
     fn a_table_the_config_does_not_get_fails_the_run() {
-        for hash_mb in [3, usize::MAX] {
+        for hash_mb in [0, 3, usize::MAX] {
             let dir = Scratch::new("table");
             let config = GenConfig { hash_mb, ..tiny() };
             assert!(

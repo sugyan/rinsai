@@ -106,14 +106,9 @@ fn generate(
         eprintln!("rinsai-selfplay: refused: {why}");
         ExitCode::from(2)
     };
-    let rev = match rev {
-        Some(rev) => rev,
-        None if !BUILT_REV.is_empty() => BUILT_REV.to_owned(),
-        None => {
-            return refuse(format!(
-                "no commit describes this binary: {NO_REV}; commit and rebuild, or pass --rev"
-            ));
-        }
+    let rev = match rev.map_or_else(|| default_rev(BUILT_REV, NO_REV), Ok) {
+        Ok(rev) => rev,
+        Err(e) => return refuse(e),
     };
     let mut config = GenConfig::gen0();
     if let Some(seed) = seed {
@@ -155,6 +150,17 @@ fn generate(
             ExitCode::from(1)
         }
     }
+}
+
+/// `--rev`'s default: the commit the build found, or a refusal with the
+/// reason it found none.
+fn default_rev(built: &str, why: &str) -> Result<String, String> {
+    if built.is_empty() {
+        return Err(format!(
+            "no commit describes this binary: {why}; commit and rebuild, or pass --rev"
+        ));
+    }
+    Ok(built.to_owned())
 }
 
 fn parse(args: Vec<OsString>) -> Result<Command, String> {
@@ -371,9 +377,10 @@ mod tests {
     }
 
     /// The build script hands over a full rev or the reason there is none,
-    /// never both and never neither.
+    /// never both and never neither; the default takes the rev, or refuses
+    /// with the reason.
     #[test]
-    fn the_build_states_its_rev_or_why_it_has_none() {
+    fn the_default_rev_is_the_builds_or_refused_with_its_reason() {
         assert_ne!(
             BUILT_REV.is_empty(),
             NO_REV.is_empty(),
@@ -382,6 +389,13 @@ mod tests {
         assert!(
             BUILT_REV.is_empty() || crate::manifest::is_full_rev(BUILT_REV),
             "{BUILT_REV:?}"
+        );
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(default_rev(rev, ""), Ok(rev.to_owned()));
+        let refused = default_rev("", "its sources have uncommitted changes");
+        assert!(
+            refused.as_ref().is_err_and(|e| e.contains("uncommitted")),
+            "{refused:?}"
         );
     }
 
