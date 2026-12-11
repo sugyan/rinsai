@@ -1,5 +1,5 @@
-//! The kernels on AVX2: 16 `i16` or 32 `u8` lanes to a vector, and the rest
-//! of each slice to [`scalar`].
+//! The kernels on AVX2: whole vectors, and the rest of each slice to
+//! [`scalar`].
 
 use std::arch::x86_64::{
     __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm256_add_epi16,
@@ -180,7 +180,7 @@ fn layer(out: &mut [u8], bias: &[i32], weights: &[i8], input: &[u8]) {
 }
 
 /// ⚠️ An input above `ACTIVATION_MAX` can saturate a pair's sum without a
-/// word. Only [`forward`] calls this, on clipped inputs.
+/// word.
 #[target_feature(enable = "avx2")]
 #[inline]
 fn dot(row: &[i8], input: &[u8]) -> i32 {

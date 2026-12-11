@@ -1,11 +1,14 @@
-//! `random-network --seed N --out PATH`: writes a 256x2-32-32 network with
-//! weights drawn from `Rng::new(N)`, the shape inference throughput is
-//! measured on. Its evaluations mean nothing.
+//! `random-network --seed N --out PATH`: writes a network of `SHAPE`, with
+//! weights drawn from `Rng::new(N)`, for `rinsai bench --eval-file` to measure
+//! inference throughput on. Its evaluations mean nothing.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rinsai_nnue::testing::{Raw, Rng};
+
+/// The `(l1, l2, l3)` inference throughput is measured at.
+const SHAPE: (usize, usize, usize) = (256, 32, 32);
 
 fn main() -> ExitCode {
     let mut seed = None;
@@ -26,7 +29,8 @@ fn main() -> ExitCode {
         eprintln!("usage: random-network --seed N --out PATH");
         return ExitCode::FAILURE;
     };
-    let bytes = Raw::random(&mut Rng::new(seed), 256, 32, 32).encode();
+    let (l1, l2, l3) = SHAPE;
+    let bytes = Raw::random(&mut Rng::new(seed), l1, l2, l3).encode();
     if let Err(e) = std::fs::write(&out, bytes) {
         eprintln!("random-network: {}: {e}", out.display());
         return ExitCode::FAILURE;

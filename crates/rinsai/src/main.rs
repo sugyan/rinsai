@@ -26,7 +26,7 @@ fn main() -> ExitCode {
             // `bench [depth] [--eval-file path]`, the search analogue of
             // perft. It ends the process, so it can never overlap a session.
             Some("bench") => {
-                let mut depth = rinsai::bench::BENCH_DEPTH;
+                let mut depth = None;
                 let mut eval_file = None;
                 while let Some(value) = args.next() {
                     if value == "--eval-file" {
@@ -34,11 +34,18 @@ fn main() -> ExitCode {
                             eprintln!("rinsai: bench: --eval-file needs a path");
                             return ExitCode::FAILURE;
                         };
-                        eval_file = Some(PathBuf::from(path));
+                        if eval_file.replace(PathBuf::from(path)).is_some() {
+                            eprintln!("rinsai: bench: more than one --eval-file");
+                            return ExitCode::FAILURE;
+                        }
                         continue;
                     }
                     match value.to_str().and_then(|v| v.parse().ok()) {
-                        Some(d) => depth = d,
+                        Some(_) if depth.is_some() => {
+                            eprintln!("rinsai: bench: more than one depth");
+                            return ExitCode::FAILURE;
+                        }
+                        Some(d) => depth = Some(d),
                         None => {
                             let value = value.to_string_lossy();
                             eprintln!("rinsai: bench: `{value}` is not a depth");
@@ -46,6 +53,7 @@ fn main() -> ExitCode {
                         }
                     }
                 }
+                let depth = depth.unwrap_or(rinsai::bench::BENCH_DEPTH);
                 return if rinsai::bench::run(depth, eval_file.as_deref()) {
                     ExitCode::SUCCESS
                 } else {

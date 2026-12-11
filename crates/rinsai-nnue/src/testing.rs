@@ -1,8 +1,8 @@
 //! Networks built in memory, for tests.
 //!
-//! Callers: this crate's tests, and through the `testing` feature those of
-//! `rinsai-search` and `rinsai`, which need a network with weights and no file
-//! is committed.
+//! Callers: this crate's tests and its `random-network` example, and through
+//! the `testing` feature those of `rinsai-search` and `rinsai`, which need a
+//! network with weights and no file is committed.
 
 use std::fmt;
 

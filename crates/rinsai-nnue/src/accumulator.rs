@@ -4,9 +4,9 @@ use shogi_core::Color;
 
 use crate::network::Network;
 
-/// The most inputs one move turns off, or on, in one view: a capture turns
-/// off the piece that moved and the piece it took, and turns on the piece
-/// where it arrived and the one that went into hand.
+/// The most inputs one move turns off, or on, in a view whose own king did
+/// not move: a capture turns off the piece that moved and the piece it took,
+/// and turns on the piece where it arrived and the one that went into hand.
 pub const MAX_CHANGED: usize = 2;
 
 /// The feature transformer's output for both sides' views of one position: in
@@ -141,6 +141,16 @@ mod tests {
     use crate::testing::{Raw, Rng, SIMD_SHAPE, active, position};
     use crate::{Activations, INPUT_DIM, MAX_ACTIVE, board_index};
 
+    /// The message `run` panics with, or `None` if it returns.
+    fn panic_message(run: impl FnOnce()) -> Option<String> {
+        let payload = panic::catch_unwind(AssertUnwindSafe(run)).err()?;
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|m| (*m).to_owned()));
+        Some(message.unwrap_or_default())
+    }
+
     /// Updating input by input lands where refreshing the new inputs does, over
     /// a long random walk of input sets within [`MAX_ACTIVE`], one view at a
     /// time, with one accumulator refreshed throughout.
@@ -242,19 +252,25 @@ mod tests {
         accumulator.refresh(&Raw::zero(4, 1, 1).load(), Color::Black, []);
     }
 
-    /// An accumulator updated with a network of another width panics.
-    ///
-    /// Sabotage: have `update_from` slice its own half and its parent's
-    /// without checking the width, or check only that the accumulator is no
-    /// narrower than the network, and this fails. Leaving only its own half
-    /// unchecked passes, on the parent's check.
+    /// An update panics when the accumulator it writes, or the parent it
+    /// reads, is shaped for another network.
     #[test]
-    #[should_panic(expected = "an accumulator shaped for another network")]
     fn an_accumulator_is_updated_only_with_a_network_of_its_width() {
-        let network = Raw::zero(4, 1, 1).load();
-        let parent = Accumulator::new(&network);
-        let mut accumulator = Accumulator::new(&network);
-        accumulator.update_from(&parent, &Raw::zero(2, 1, 1).load(), Color::White, &[], &[0]);
+        let narrow = Raw::zero(2, 1, 1).load();
+        let wide = Raw::zero(4, 1, 1).load();
+        for (written, read) in [(&wide, &narrow), (&narrow, &wide)] {
+            let parent = Accumulator::new(read);
+            let mut accumulator = Accumulator::new(written);
+            let message = panic_message(|| {
+                accumulator.update_from(&parent, &narrow, Color::White, &[], &[0]);
+            });
+            assert!(
+                message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("an accumulator shaped for another network")),
+                "{written:?} from {read:?}: {message:?}"
+            );
+        }
     }
 
     /// Every read of a column panics on an input past `INPUT_DIM`, saying so:
@@ -291,15 +307,8 @@ mod tests {
             ];
             for (read, run) in reads {
                 let mut accumulator = Accumulator::new(&network);
-                let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| run(&mut accumulator)))
-                else {
-                    panic!("{read} of input {input} did not panic");
-                };
-                let message = payload
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| payload.downcast_ref::<&str>().copied())
-                    .unwrap_or("");
+                let message = panic_message(|| run(&mut accumulator))
+                    .unwrap_or_else(|| panic!("{read} of input {input} did not panic"));
                 assert!(
                     message.contains("is past INPUT_DIM"),
                     "{read} of input {input} panicked with {message:?}"
@@ -308,18 +317,27 @@ mod tests {
         }
     }
 
-    /// An update of more inputs than one move changes panics, saying so,
-    /// rather than dropping the ones past [`MAX_CHANGED`].
-    ///
-    /// Sabotage: drop the assertion and this fails, on a slice index's panic.
+    /// An update of more inputs than one move changes, taken off or put on,
+    /// panics, saying so, rather than dropping the ones past [`MAX_CHANGED`].
     #[test]
-    #[should_panic(expected = "more than MAX_CHANGED inputs changed")]
     fn an_update_of_more_than_max_changed_inputs_panics() {
         let network = Raw::zero(2, 1, 1).load();
         let parent = Accumulator::new(&network);
-        let mut accumulator = Accumulator::new(&network);
-        let added: Vec<usize> = (0..=MAX_CHANGED).collect();
-        accumulator.update_from(&parent, &network, Color::Black, &[], &added);
+        let over: Vec<usize> = (0..=MAX_CHANGED).collect();
+        for (removed, added) in [(&over[..], &[][..]), (&[][..], &over[..])] {
+            let mut accumulator = Accumulator::new(&network);
+            let message = panic_message(|| {
+                accumulator.update_from(&parent, &network, Color::Black, removed, added);
+            });
+            assert!(
+                message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("more than MAX_CHANGED inputs changed")),
+                "-{} +{}: {message:?}",
+                removed.len(),
+                added.len()
+            );
+        }
     }
 
     /// Copying an accumulator into one of the same network reuses that one's

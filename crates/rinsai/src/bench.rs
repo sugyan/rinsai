@@ -186,7 +186,7 @@ pub fn run(depth: u32, eval_file: Option<&Path>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use rinsai_nnue::testing::{Raw, Rng};
+    use rinsai_nnue::testing::{Raw, Rng, SIMD_SHAPE};
 
     use super::*;
 
@@ -210,14 +210,15 @@ mod tests {
     }
 
     /// The counts with a network: a search change moves them as it moves the
-    /// material ones, and so does an evaluation that is not bit-exact with the
-    /// scalar arithmetic they were taken from.
+    /// material ones. The network is [`SIMD_SHAPE`]'s, so every vector kernel
+    /// runs a whole vector and a tail in these searches.
     ///
     /// Sabotage: on AVX2, drop the dot product's scalar tail or the clip's
     /// permute, and this fails.
     #[test]
     fn the_counts_with_a_network_are_frozen_too() {
-        let network = Raw::random(&mut Rng::new(1), 36, 33, 33).load();
+        let (l1, l2, l3) = SIMD_SHAPE;
+        let network = Raw::random(&mut Rng::new(1), l1, l2, l3).load();
         assert_eq!(
             counts(3, Some(Arc::new(network))),
             [2_353, 9_001, 4_128, 5_257, 22_279, 74, 101],

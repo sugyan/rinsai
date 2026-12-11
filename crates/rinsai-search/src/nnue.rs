@@ -236,7 +236,8 @@ fn refresh(network: &Network, accumulator: &mut Accumulator, board: &Position, p
     );
 }
 
-/// The inputs one move turns off, or on, in one view.
+/// The inputs one move turns off, or on, in a view whose own king did not
+/// move.
 #[derive(Default)]
 struct Inputs {
     inputs: [usize; MAX_CHANGED],

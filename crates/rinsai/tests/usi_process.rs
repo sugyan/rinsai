@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use rinsai_nnue::testing::Raw;
+use rinsai_nnue::testing::{Raw, Rng, SIMD_SHAPE};
 
 fn engine() -> Command {
     Command::new(env!("CARGO_BIN_EXE_rinsai"))
@@ -82,16 +82,50 @@ fn bench_runs_from_the_command_line_and_reports_its_verdict() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // …and a depth that is not a number is refused rather than guessed at.
-    let output = engine()
-        .args(["bench", "deep"])
-        .output()
-        .expect("the engine runs");
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("is not a depth"),
-        "{:?}",
-        String::from_utf8_lossy(&output.stderr)
+    // …and a depth that is not a number is refused rather than guessed at, as
+    // is a second depth or a second network, or `--eval-file` with no path.
+    for (args, refusal) in [
+        (&["bench", "deep"][..], "is not a depth"),
+        (&["bench", "3", "5"][..], "more than one depth"),
+        (
+            &["bench", "--eval-file", "a.nnue", "--eval-file", "b.nnue"][..],
+            "more than one --eval-file",
+        ),
+        (&["bench", "--eval-file"][..], "--eval-file needs a path"),
+    ] {
+        let output = engine().args(args).output().expect("the engine runs");
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(refusal), "{args:?}: {stderr:?}");
+    }
+}
+
+/// The network `bench --eval-file` names is the one searched, and at the
+/// depth the material counts are frozen at, its counts are not checked
+/// against them.
+#[test]
+fn bench_searches_with_the_eval_file_network() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("usi-process-bench.nnue");
+    let (l1, l2, l3) = SIMD_SHAPE;
+    let network = Raw::random(&mut Rng::new(1), l1, l2, l3);
+    std::fs::write(&path, network.encode()).expect("the scratch directory is writable");
+    let total = |command: &mut Command| {
+        let output = command.output().expect("the engine runs");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{stdout}");
+        let total = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("total "))
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(str::to_owned);
+        total.unwrap_or_else(|| panic!("no total in {stdout}"))
+    };
+    let depth = "4";
+    let material = total(engine().args(["bench", depth]));
+    let searched = total(engine().args(["bench", depth, "--eval-file"]).arg(&path));
+    assert_ne!(
+        searched, material,
+        "the network's bench counted material's nodes"
     );
 }
 

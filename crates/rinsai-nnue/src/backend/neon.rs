@@ -1,7 +1,6 @@
-//! The kernels on NEON: 8 `i16` or 16 `u8` lanes to a vector, and the rest of
-//! each slice to [`scalar`]. NEON is part of every target this module is
-//! compiled for, so nothing is detected; but its intrinsics still ask for
-//! `unsafe` outside a function that names the feature itself.
+//! The kernels on NEON: whole vectors, and the rest of each slice to
+//! [`scalar`]. NEON is part of every target this module is compiled for, so
+//! nothing is detected.
 
 use std::arch::aarch64::{
     int8x16_t, int16x8_t, uint8x16_t, vaddq_s16, vaddvq_s32, vdupq_n_s32, vdupq_n_u8, vget_low_s8,
@@ -124,7 +123,6 @@ fn layer(out: &mut [u8], bias: &[i32], weights: &[i8], input: &[u8]) {
 }
 
 /// ⚠️ An input above `ACTIVATION_MAX` is read as negative without a word.
-/// Only [`forward`] calls this, on clipped inputs.
 pub(crate) fn dot(row: &[i8], input: &[u8]) -> i32 {
     let body = row.len() / U8_LANES * U8_LANES;
     let (row_chunks, _) = row[..body].as_chunks::<U8_LANES>();
@@ -136,8 +134,7 @@ pub(crate) fn dot(row: &[i8], input: &[u8]) -> i32 {
         for (row, input) in row_chunks.iter().zip(input_chunks) {
             let input = vreinterpretq_s8_u8(load_u8(input));
             let weights = load_i8(row);
-            // Two products to a lane, each at most 127 × 128 in magnitude, so
-            // their sum fits `i16`.
+            // Two products to a lane, whose sum `backend.rs` asserts fits `i16`.
             let products = vmull_s8(vget_low_s8(input), vget_low_s8(weights));
             let products = vmlal_high_s8(products, input, weights);
             sum = vpadalq_s16(sum, products);

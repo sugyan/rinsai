@@ -1,6 +1,5 @@
-//! The accumulator's and the forward pass's arithmetic, on the widest
-//! instruction set this machine has, every backend bit-exact with
-//! [`scalar`]'s.
+//! The accumulator's and the forward pass's arithmetic, on a backend chosen
+//! for this machine, every backend bit-exact with [`scalar`]'s.
 
 // The vector backends' unsafe is of two kinds: loads and stores through a
 // pointer to one vector's worth of a slice, and the AVX2 kernels' entry from
@@ -16,7 +15,11 @@ mod neon;
 pub(crate) mod scalar;
 
 use crate::accumulator::MAX_CHANGED;
-use crate::network::Activations;
+use crate::network::{ACTIVATION_MAX, Activations};
+
+// A vector dot product sums two products of a clipped activation and a weight
+// in one `i16` lane.
+const _: () = assert!(2 * ACTIVATION_MAX as i32 * -(i8::MIN as i32) <= i16::MAX as i32);
 
 /// The dense layers of a network, as the forward pass reads them.
 #[derive(Clone, Copy, Debug)]
@@ -62,7 +65,8 @@ impl Backend {
     }
 
     /// `out` as `from`, with every one of `removed` taken off and every one of
-    /// `added` put on.
+    /// `added` put on. A caller passes at most [`MAX_CHANGED`] columns each
+    /// way, and `from` and every column as long as `out`.
     pub(crate) fn update(
         self,
         out: &mut [i16],
@@ -225,7 +229,85 @@ mod tests {
             .collect()
     }
 
+    /// A network's dense layers, drawn so that a sum over a layer's inputs
+    /// lands near the clip's range rather than far past it.
+    struct DenseLayers {
+        h1_bias: Vec<i32>,
+        h1_weights: Vec<i8>,
+        h2_bias: Vec<i32>,
+        h2_weights: Vec<i8>,
+        out_bias: i32,
+        out_weights: Vec<i8>,
+    }
+
+    impl DenseLayers {
+        fn random(rng: &mut Rng, l1: usize, l2: usize, l3: usize) -> Self {
+            let spread = |inputs: usize| (64 / inputs.isqrt().max(1)).max(1) as i32;
+            let h1_weights = values(rng, l2 * 2 * l1, -spread(2 * l1), spread(2 * l1));
+            let h2_weights = values(rng, l3 * l2, -spread(l2), spread(l2));
+            let h1_bias = values(rng, l2, 0, 8192);
+            let h2_bias = values(rng, l3, 0, 8192);
+            let out_weights = values(rng, l3, -128, 127);
+            let out_bias = rng.between(-1000, 1000);
+            Self {
+                h1_bias,
+                h1_weights,
+                h2_bias,
+                h2_weights,
+                out_bias,
+                out_weights,
+            }
+        }
+
+        fn layers(&self) -> Layers<'_> {
+            Layers {
+                h1_bias: &self.h1_bias,
+                h1_weights: &self.h1_weights,
+                h2_bias: &self.h2_bias,
+                h2_weights: &self.h2_weights,
+                out_bias: self.out_bias,
+                out_weights: &self.out_weights,
+            }
+        }
+    }
+
     const ACCUMULATOR_WIDTHS: [usize; 11] = [1, 7, 8, 9, 15, 16, 17, 33, 36, 256, 257];
+
+    /// `Backend::Scalar` hands each operation to its scalar function with the
+    /// arguments in order. Every x86_64 CI runner detects AVX2, so no other
+    /// test reaches its arms.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_scalar_backend_calls_the_scalar_code_in_order() {
+        let mut rng = Rng::new(0x5EED_1005);
+        let (l1, l2, l3) = SIMD_SHAPE;
+        let from: Vec<i16> = values(&mut rng, l1, -8192, 8191);
+        let columns: Vec<Vec<i16>> = (0..3).map(|_| values(&mut rng, l1, -4096, 4095)).collect();
+        let removed = [columns[0].as_slice()];
+        let added = [columns[1].as_slice(), columns[2].as_slice()];
+        let mut expected = vec![0; l1];
+        scalar::update(&mut expected, &from, &removed, &added);
+        let mut got = vec![0; l1];
+        Backend::Scalar.update(&mut got, &from, &removed, &added);
+        assert_eq!(got, expected, "update");
+
+        let columns = columns.iter().map(Vec::as_slice);
+        let mut expected = vec![0; l1];
+        scalar::refresh(&mut expected, &from, columns.clone());
+        let mut got = vec![0; l1];
+        Backend::Scalar.refresh(&mut got, &from, columns);
+        assert_eq!(got, expected, "refresh");
+
+        let ours: Vec<i16> = values(&mut rng, l1, -64, 191);
+        let theirs: Vec<i16> = values(&mut rng, l1, -64, 191);
+        let dense = DenseLayers::random(&mut rng, l1, l2, l3);
+        let mut expected = Activations::default();
+        let raw = scalar::forward(&dense.layers(), &ours, &theirs, &mut expected);
+        let mut got = Activations::default();
+        let forward = Backend::Scalar.forward(&dense.layers(), &ours, &theirs, &mut got);
+        assert_eq!(forward, raw, "forward");
+        assert_eq!(got.input[..2 * l1], expected.input[..2 * l1], "forward");
+    }
 
     /// [`SIMD_SHAPE`] gives every kernel a whole vector and a tail: the
     /// accumulator's update and refresh, each half's clip, and each layer's
@@ -322,8 +404,10 @@ mod tests {
             -1,
             0,
             1,
+            i16::from(ACTIVATION_MAX) - 1,
             i16::from(ACTIVATION_MAX),
             i16::from(ACTIVATION_MAX) + 1,
+            254,
             255,
             256,
             i16::MAX,
@@ -388,8 +472,9 @@ mod tests {
 
     /// A forward pass matches the scalar code's, output and every activation,
     /// on random layers of each shape, among them one whose second layer is
-    /// wider than its first and the widest the loader takes. Each layer of each shape has an activation strictly between its
-    /// clip's ends, so a clip that cut everything would not pass.
+    /// wider than its first and the widest the loader takes. Each layer of
+    /// each shape has an activation strictly between its clip's ends, so a
+    /// clip that cut everything would not pass.
     ///
     /// Sabotage: in `scalar.rs`, read the hidden layers' rows as columns, drop
     /// the output bias, or size the second layer's activations by the first's
@@ -399,34 +484,24 @@ mod tests {
     fn a_forward_pass_matches_the_scalar_code() {
         let vector = vector();
         let mut rng = Rng::new(0x5EED_1004);
-        for (l1, l2, l3) in [
+        let shapes = [
             (256, 32, 32),
             SIMD_SHAPE,
             (1, 1, 1),
             (40, 3, 36),
             (MAX_L1, MAX_HIDDEN, MAX_HIDDEN),
-        ] {
+        ];
+        assert!(
+            shapes.iter().any(|&(_, l2, l3)| l3 > l2),
+            "no shape's second layer is wider than its first"
+        );
+        for (l1, l2, l3) in shapes {
             let mut inside = [false; 3];
             for _ in 0..8 {
                 let ours: Vec<i16> = values(&mut rng, l1, -64, 191);
                 let theirs: Vec<i16> = values(&mut rng, l1, -64, 191);
-                // Spread so that a sum over the layer's inputs lands near the
-                // clip's range rather than far past it.
-                let spread = |inputs: usize| (64 / inputs.isqrt().max(1)).max(1) as i32;
-                let h1_weights: Vec<i8> =
-                    values(&mut rng, l2 * 2 * l1, -spread(2 * l1), spread(2 * l1));
-                let h2_weights: Vec<i8> = values(&mut rng, l3 * l2, -spread(l2), spread(l2));
-                let h1_bias: Vec<i32> = values(&mut rng, l2, 0, 8192);
-                let h2_bias: Vec<i32> = values(&mut rng, l3, 0, 8192);
-                let out_weights: Vec<i8> = values(&mut rng, l3, -128, 127);
-                let layers = Layers {
-                    h1_bias: &h1_bias,
-                    h1_weights: &h1_weights,
-                    h2_bias: &h2_bias,
-                    h2_weights: &h2_weights,
-                    out_bias: rng.between(-1000, 1000),
-                    out_weights: &out_weights,
-                };
+                let dense = DenseLayers::random(&mut rng, l1, l2, l3);
+                let layers = dense.layers();
 
                 let mut expected = Activations::default();
                 let raw = scalar::forward(&layers, &ours, &theirs, &mut expected);
