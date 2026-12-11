@@ -493,6 +493,14 @@ impl<C: Clock> NegamaxSearcher<C> {
         self.completed_score
     }
 
+    /// The table's real size in MiB: less than was asked for when that was not
+    /// a power of two or the allocator refused. Caller: `rinsai-selfplay`,
+    /// which will not label positions with a table its manifest does not state.
+    #[must_use]
+    pub fn hash_mb(&self) -> usize {
+        self.tt.mib()
+    }
+
     /// One root, all of its moves, at one depth.
     ///
     /// Returns `None` when the iteration produced nothing usable — every root
@@ -2078,6 +2086,15 @@ mod tests {
         let best = searcher.search(&job(game(STUCK), depth(2)), &SilentSink);
         assert_eq!(best, BestMove::Win);
         assert_eq!(searcher.completed_score(), None);
+    }
+
+    /// The size reported is the table's, not the request's: three MiB rounds
+    /// down to two, and a size no allocator can give falls back.
+    #[test]
+    fn hash_mb_is_the_table_that_exists() {
+        assert_eq!(NegamaxSearcher::with_hash_mb(2).hash_mb(), 2);
+        assert_eq!(NegamaxSearcher::with_hash_mb(3).hash_mb(), 2);
+        assert!(NegamaxSearcher::with_hash_mb(usize::MAX).hash_mb() < usize::MAX);
     }
 
     #[test]

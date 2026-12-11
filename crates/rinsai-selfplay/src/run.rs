@@ -64,7 +64,8 @@ struct ShardDone {
 }
 
 /// Generates `options.shards` into `options.out` and writes their manifest,
-/// which it returns. `progress` gets one line per event.
+/// which it returns. `progress` gets one line per event; a panic in it is
+/// ignored, so a closed stderr cannot end a run.
 ///
 /// ⚠️ On failure no manifest is written, and the shards already finished
 /// stay on disk, blocking a rerun of their range until they are removed.
@@ -73,6 +74,9 @@ pub fn generate(
     options: &GenerateOptions,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<Manifest, RunError> {
+    let progress = |line: &str| {
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| progress(line)));
+    };
     let range = options.shards.clone();
     preflight(config, options)?;
     fs::create_dir_all(&options.out)
@@ -89,7 +93,14 @@ pub fn generate(
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                let mut player = EnginePlayer::new(config.label_depth, config.hash_mb);
+                let mut player = match EnginePlayer::new(config.label_depth, config.hash_mb) {
+                    Ok(player) => player,
+                    Err(e) => {
+                        failed.store(true, Ordering::Relaxed);
+                        lock(&error).get_or_insert(e);
+                        return;
+                    }
+                };
                 while !failed.load(Ordering::Relaxed) {
                     let shard = next.fetch_add(1, Ordering::Relaxed);
                     if shard >= range.end {
@@ -416,7 +427,8 @@ fn check_record(bytes: &[u8; RECORD_BYTES]) -> Result<(), String> {
 
 /// Writes one tab-separated line per record of the shard at `path`: SFEN
 /// (move number 1), score, USI move, result, `check` or `-`, `capture` or
-/// `-`. Starts at record `skip`, and stops after `count` when given.
+/// `-`. Starts at record `skip`, and stops after `count` when given, or with
+/// success at a broken pipe.
 ///
 /// Caller to come: the trainer's reader, whose parity test compares its
 /// decoding against these lines.
@@ -443,7 +455,7 @@ pub fn dump(
     for (i, chunk) in chunks.take(count.unwrap_or(usize::MAX)) {
         let r =
             record::decode(chunk).map_err(|e| format!("{}: record {i}: {e}", path.display()))?;
-        writeln!(
+        let written = writeln!(
             out,
             "{}\t{}\t{}\t{}\t{}\t{}",
             r.position.to_sfen_owned(),
@@ -452,14 +464,12 @@ pub fn dump(
             r.result,
             if r.in_check { "check" } else { "-" },
             if r.capture { "capture" } else { "-" },
-        )
-        .or_else(|e| {
-            if e.kind() == io::ErrorKind::BrokenPipe {
-                Ok(())
-            } else {
-                Err(e.to_string())
-            }
-        })?;
+        );
+        match written {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        }
     }
     Ok(())
 }
@@ -643,6 +653,62 @@ mod tests {
 
         run(&tiny(), &options(&dir, 2..3, 1)).expect("the next range is the same dataset");
         assert!(verify(&dir.0, None).is_ok());
+    }
+
+    /// A table smaller than the config states would label differently from
+    /// the dataset, so the run fails before its first game: three MiB rounds
+    /// down to two, and a size no allocator gives falls back.
+    #[test]
+    fn a_table_the_config_does_not_get_fails_the_run() {
+        for hash_mb in [3, usize::MAX] {
+            let dir = Scratch::new("table");
+            let config = GenConfig { hash_mb, ..tiny() };
+            assert!(
+                matches!(
+                    run(&config, &options(&dir, 0..1, 1)),
+                    Err(RunError::Failed(_))
+                ),
+                "{hash_mb}"
+            );
+            assert!(files(&dir).is_empty(), "{hash_mb}");
+        }
+    }
+
+    #[test]
+    fn a_panicking_progress_line_does_not_end_the_run() {
+        let dir = Scratch::new("progress");
+        let manifest = generate(&tiny(), &options(&dir, 0..2, 2), &|_| {
+            panic!("stderr is gone")
+        })
+        .expect("generates");
+        assert_eq!(manifest.shards.len(), 2);
+        assert!(verify(&dir.0, None).is_ok());
+    }
+
+    /// Every write fails as a closed pipe does.
+    struct Closed {
+        writes: usize,
+    }
+
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn dump_stops_with_success_at_a_broken_pipe() {
+        let dir = Scratch::new("pipe");
+        let manifest = run(&tiny(), &options(&dir, 0..1, 1)).expect("generates");
+        assert!(manifest.shards[0].records > 1, "one record proves no stop");
+        let mut closed = Closed { writes: 0 };
+        dump(&dir.0.join(shard_file(0)), 0, None, &mut closed).expect("a closed pipe is success");
+        assert_eq!(closed.writes, 1);
     }
 
     #[test]

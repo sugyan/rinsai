@@ -33,8 +33,8 @@
 //! promotion, bit 15 zero.
 //!
 //! **Score**: `|v| <= 29999` is centipawns; `±30000` is a 連続王手の千日手
-//! won or lost in the tree; `30000 < |v| <= 32000` is mate in `32000 - |v|`
-//! plies, positive when the side to move mates.
+//! won or lost in the tree; `30000 < |v| < 32000` is mate in `32000 - |v|`
+//! plies, positive when the side to move mates. Every other value is refused.
 //!
 //! **Representable positions** hold exactly one king per colour and exactly
 //! one full set — 18 pawns, 4 each of lances, knights, silvers and golds,
@@ -164,12 +164,14 @@ pub enum DecodeError {
     Tail,
     Result,
     Move(u16),
+    Score(i16),
 }
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooManyPieces(n) => write!(f, "{n} pieces on the board"),
+            Self::Score(v) => write!(f, "score {v} is in no band"),
             Self::KindCode(code) => write!(f, "piece code {code:#x}"),
             Self::Census(why) => write!(f, "census: {why}"),
             Self::OwnerOrder => f.write_str("owner bits not in canonical order"),
@@ -232,7 +234,7 @@ pub fn encode(
     Ok(out)
 }
 
-/// Decodes a record, refusing every byte string [`encode`] cannot produce
+/// Decodes a record, refusing every byte string the format does not allow
 /// except an illegal move or a wrong flag, which need a position to check.
 pub fn decode(bytes: &[u8; RECORD_BYTES]) -> Result<Record, DecodeError> {
     let stored = i16::from_le_bytes([bytes[0], bytes[1]]);
@@ -293,7 +295,7 @@ pub fn decode(bytes: &[u8; RECORD_BYTES]) -> Result<Record, DecodeError> {
     }
 
     Ok(Record {
-        label: label_of(stored),
+        label: label_of(stored)?,
         mv: move_of(code, stm).ok_or(DecodeError::Move(code))?,
         position,
         result,
@@ -340,7 +342,7 @@ fn move_of(code: u16, stm: Color) -> Option<Move> {
 
 fn score_code(score: Score) -> Result<i16, EncodeError> {
     let v = score.get();
-    let stored = if v.abs() > MATE {
+    let stored = if v.abs() >= MATE {
         return Err(EncodeError::Score(v));
     } else if let Some(plies) = score.mate_plies() {
         let distance = MATE - plies.abs();
@@ -357,16 +359,18 @@ fn score_code(score: Score) -> Result<i16, EncodeError> {
     Ok(i16::try_from(stored).expect("every band fits in an i16"))
 }
 
-fn label_of(stored: i16) -> Label {
+fn label_of(stored: i16) -> Result<Label, DecodeError> {
     let v = i32::from(stored);
-    if v.abs() < REPETITION {
+    Ok(if v.abs() < REPETITION {
         Label::Cp(stored)
     } else if v.abs() == REPETITION {
         Label::Repetition(v > 0)
-    } else {
+    } else if v.abs() < MATE {
         let plies = MATE - v.abs();
         Label::Mate(if v > 0 { plies } else { -plies })
-    }
+    } else {
+        return Err(DecodeError::Score(stored));
+    })
 }
 
 /// The off-board count of each hand kind, Black's then White's, or why the
@@ -511,6 +515,7 @@ mod tests {
     use std::collections::HashSet;
 
     use rinsai_game::position_key;
+    use rinsai_search::MAX_PLY;
     use shogi_core::ToUsi;
 
     use super::*;
@@ -720,9 +725,22 @@ mod tests {
             label_of_score(Score::mate_in(1)),
             Ok((31_999, Label::Mate(1)))
         );
+        assert_eq!(
+            label_of_score(Score::mated_in(1)),
+            Ok((-31_999, Label::Mate(-1)))
+        );
+        assert_eq!(
+            label_of_score(Score::mate_in(MAX_PLY)),
+            Ok((31_872, Label::Mate(128)))
+        );
+        assert_eq!(
+            label_of_score(Score::mated_in(MAX_PLY)),
+            Ok((-31_872, Label::Mate(-128)))
+        );
     }
 
-    /// Between the bands, and past them, is refused rather than clamped.
+    /// Between the bands, and past them, is refused rather than clamped. A
+    /// mate in 0 is past them: its sign is lost, and no record carries one.
     #[test]
     fn a_score_in_no_band_is_refused() {
         for v in [
@@ -730,6 +748,8 @@ mod tests {
             -30_001,
             31_000,
             -31_871,
+            Score::MATE.get(),
+            -Score::MATE.get(),
             Score::INFINITE.get(),
             -Score::INFINITE.get(),
         ] {
@@ -739,6 +759,25 @@ mod tests {
                 "{v}"
             );
         }
+    }
+
+    /// Every stored value from 32000 out is refused rather than read as a mate
+    /// of the wrong sign, and the mate band's edges decode to their plies.
+    #[test]
+    fn a_stored_score_past_the_mates_is_refused() {
+        let label = |v: i16| {
+            let mut bytes = startpos_record();
+            bytes[0..2].copy_from_slice(&v.to_le_bytes());
+            decode(&bytes).map(|r| r.label)
+        };
+        for v in i16::MIN..=i16::MAX {
+            assert_eq!(label(v).is_err(), i32::from(v).abs() >= 32_000, "{v}");
+        }
+        assert_eq!(label(32_767), Err(DecodeError::Score(32_767)));
+        assert_eq!(label(31_999), Ok(Label::Mate(1)));
+        assert_eq!(label(-31_999), Ok(Label::Mate(-1)));
+        assert_eq!(label(30_001), Ok(Label::Mate(1_999)));
+        assert_eq!(label(-30_001), Ok(Label::Mate(-1_999)));
     }
 
     #[test]

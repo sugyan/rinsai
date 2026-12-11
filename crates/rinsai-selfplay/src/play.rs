@@ -41,12 +41,21 @@ pub(crate) struct EnginePlayer {
 }
 
 impl EnginePlayer {
-    pub(crate) fn new(depth: u32, hash_mb: usize) -> Self {
-        Self {
-            searcher: NegamaxSearcher::with_hash_mb(hash_mb),
+    /// Refused when the table is not `hash_mb` MiB: the searcher silently
+    /// takes a smaller one, whose labels differ from the dataset's.
+    pub(crate) fn new(depth: u32, hash_mb: usize) -> Result<Self, String> {
+        let searcher = NegamaxSearcher::with_hash_mb(hash_mb);
+        let got = searcher.hash_mb();
+        if got != hash_mb {
+            return Err(format!(
+                "a {hash_mb} MiB table is not available; got {got} MiB"
+            ));
+        }
+        Ok(Self {
+            searcher,
             depth,
             nodes: 0,
-        }
+        })
     }
 
     /// Nodes searched over this player's whole life. Caller: the per-shard
@@ -373,7 +382,7 @@ mod tests {
     fn a_mate_in_one_is_one_winning_record_in_the_mate_band() {
         let (outcome, records) = finished(play_from(
             board("4k4/9/4P4/9/9/9/9/9/4K4 b 2R2B4G4S4N4L17P 1"),
-            &mut EnginePlayer::new(3, 1),
+            &mut EnginePlayer::new(3, 1).expect("a table"),
             512,
             &mut Trace::default(),
         ));
@@ -395,7 +404,7 @@ mod tests {
     fn a_declaration_ends_the_game_with_no_record() {
         let (outcome, records) = finished(play_from(
             board("GGRBKBRGG/PPPPPPPPP/9/9/9/9/9/9/4k4 b 4S4N4L9P 1"),
-            &mut EnginePlayer::new(3, 1),
+            &mut EnginePlayer::new(3, 1).expect("a table"),
             512,
             &mut Trace::default(),
         ));
@@ -477,7 +486,7 @@ mod tests {
     /// playing left behind labels differently, so the test below can fail.
     #[test]
     fn a_dirty_table_changes_a_label() {
-        let mut player = EnginePlayer::new(3, 1);
+        let mut player = EnginePlayer::new(3, 1).expect("a table");
         let fresh = game_one(&mut player);
         let mut stream = crate::rng::game_stream(SEED, 1);
         let board = random_opening(&mut stream, PLIES)
@@ -491,7 +500,7 @@ mod tests {
     /// Sabotage: deleting `player.new_game()` from `play_game` turned this red.
     #[test]
     fn a_game_does_not_depend_on_the_one_before() {
-        let mut player = EnginePlayer::new(3, 1);
+        let mut player = EnginePlayer::new(3, 1).expect("a table");
         let fresh = game_one(&mut player);
         assert!(game_one(&mut player) == fresh, "the second playing differs");
     }

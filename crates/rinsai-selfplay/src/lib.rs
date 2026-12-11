@@ -13,3 +13,6 @@ pub mod record;
 mod rng;
 pub mod run;
 mod sha256;
+// The build script's; compiled here for its tests only.
+#[cfg(test)]
+mod source_rev;

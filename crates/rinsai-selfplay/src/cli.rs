@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::process::{Command as Process, ExitCode};
+use std::process::ExitCode;
 use std::thread;
 
 use crate::config::GenConfig;
@@ -17,11 +17,16 @@ usage:
   rinsai-selfplay dump SHARD.bin [--skip N] [--count N]
 
 generate writes shards A to B-1 and their manifest into DIR (default
-data/selfplay/gen0). --rev defaults to the checkout's HEAD and is refused
-when tracked files are modified. Each worker keeps one core busy;
---concurrency defaults to 1.";
+data/selfplay/gen0). --rev defaults to the commit this binary was built
+from, which a build from modified sources does not have. Each worker keeps
+one core busy; --concurrency defaults to 1.";
 
 const DEFAULT_OUT: &str = "data/selfplay/gen0";
+
+/// The commit this binary was built from, or empty when the build found
+/// none, with the reason in [`NO_REV`].
+const BUILT_REV: &str = env!("RINSAI_SELFPLAY_REV");
+const NO_REV: &str = env!("RINSAI_SELFPLAY_NO_REV");
 
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -75,7 +80,11 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         Command::Dump { path, skip, count } => {
             let mut stdout = io::stdout().lock();
             let dumped = run::dump(&path, skip, count, &mut stdout);
-            match dumped.and_then(|()| stdout.flush().map_err(|e| e.to_string())) {
+            let flushed = match stdout.flush() {
+                Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e.to_string()),
+                _ => Ok(()),
+            };
+            match dumped.and(flushed) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("rinsai-selfplay: dump failed: {e}");
@@ -97,9 +106,14 @@ fn generate(
         eprintln!("rinsai-selfplay: refused: {why}");
         ExitCode::from(2)
     };
-    let rev = match rev.map_or_else(head_rev, Ok) {
-        Ok(rev) => rev,
-        Err(e) => return refuse(e),
+    let rev = match rev {
+        Some(rev) => rev,
+        None if !BUILT_REV.is_empty() => BUILT_REV.to_owned(),
+        None => {
+            return refuse(format!(
+                "no commit describes this binary: {NO_REV}; commit and rebuild, or pass --rev"
+            ));
+        }
     };
     let mut config = GenConfig::gen0();
     if let Some(seed) = seed {
@@ -141,31 +155,6 @@ fn generate(
             ExitCode::from(1)
         }
     }
-}
-
-/// The checkout's `HEAD`, refused when a tracked file is modified.
-fn head_rev() -> Result<String, String> {
-    let git = |args: &[&str]| -> Result<String, String> {
-        let output = Process::new("git")
-            .args(args)
-            .output()
-            .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-        if !output.status.success() {
-            return Err(format!(
-                "git {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        String::from_utf8(output.stdout).map_err(|e| e.to_string())
-    };
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"])?;
-    if !dirty.trim().is_empty() {
-        return Err(format!(
-            "tracked files are modified, so HEAD is not what generates:\n{dirty}"
-        ));
-    }
-    Ok(git(&["rev-parse", "HEAD"])?.trim().to_owned())
 }
 
 fn parse(args: Vec<OsString>) -> Result<Command, String> {
@@ -379,6 +368,21 @@ mod tests {
         ] {
             assert!(parse_str(args).is_err(), "{args:?}");
         }
+    }
+
+    /// The build script hands over a full rev or the reason there is none,
+    /// never both and never neither.
+    #[test]
+    fn the_build_states_its_rev_or_why_it_has_none() {
+        assert_ne!(
+            BUILT_REV.is_empty(),
+            NO_REV.is_empty(),
+            "{BUILT_REV:?} {NO_REV:?}"
+        );
+        assert!(
+            BUILT_REV.is_empty() || crate::manifest::is_full_rev(BUILT_REV),
+            "{BUILT_REV:?}"
+        );
     }
 
     #[cfg(unix)]
