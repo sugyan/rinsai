@@ -254,6 +254,12 @@ mod tests {
 
     /// An update panics when the accumulator it writes, or the parent it
     /// reads, is shaped for another network.
+    ///
+    /// Sabotage: have `update_from` write its own half, or read its parent's,
+    /// without checking the width, or check only that the accumulator is no
+    /// narrower than the network, and this fails. Checking only that it is no
+    /// wider passes here and fails
+    /// `an_accumulator_is_refreshed_only_with_a_network_of_its_width`.
     #[test]
     fn an_accumulator_is_updated_only_with_a_network_of_its_width() {
         let narrow = Raw::zero(2, 1, 1).load();
@@ -319,6 +325,9 @@ mod tests {
 
     /// An update of more inputs than one move changes, taken off or put on,
     /// panics, saying so, rather than dropping the ones past [`MAX_CHANGED`].
+    ///
+    /// Sabotage: drop the bound on what is taken off, the bound on what is put
+    /// on, or the whole assertion, and this fails.
     #[test]
     fn an_update_of_more_than_max_changed_inputs_panics() {
         let network = Raw::zero(2, 1, 1).load();

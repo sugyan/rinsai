@@ -276,6 +276,10 @@ mod tests {
     /// `Backend::Scalar` hands each operation to its scalar function with the
     /// arguments in order. Every x86_64 CI runner detects AVX2, so no other
     /// test reaches its arms.
+    ///
+    /// Sabotage: swap `removed` and `added`, or `ours` and `theirs`, in
+    /// `Backend::Scalar`'s arms, or have its refresh skip a column, and this
+    /// fails. The first swap fails no other test in this crate.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scalar_backend_calls_the_scalar_code_in_order() {
@@ -479,7 +483,8 @@ mod tests {
     /// Sabotage: in `scalar.rs`, read the hidden layers' rows as columns, drop
     /// the output bias, or size the second layer's activations by the first's
     /// width; or on AVX2, drop the clip's permute or the dot product's tail, or
-    /// read the rows as columns — and this fails.
+    /// read the rows as columns — and this fails. Make `(40, 3, 36)`
+    /// `(40, 36, 3)` and the assertion on the shapes fails.
     #[test]
     fn a_forward_pass_matches_the_scalar_code() {
         let vector = vector();

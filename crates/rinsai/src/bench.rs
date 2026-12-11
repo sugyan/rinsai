@@ -209,9 +209,9 @@ mod tests {
         );
     }
 
-    /// The counts with a network: a search change moves them as it moves the
-    /// material ones. The network is [`SIMD_SHAPE`]'s, so every vector kernel
-    /// runs a whole vector and a tail in these searches.
+    /// The counts with a network, frozen as the material ones are. The network
+    /// is [`SIMD_SHAPE`]'s, so every vector kernel runs a whole vector and a
+    /// tail in these searches.
     ///
     /// Sabotage: on AVX2, drop the dot product's scalar tail or the clip's
     /// permute, and this fails.

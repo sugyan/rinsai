@@ -52,6 +52,9 @@ fn version_is_reported_and_exits_cleanly() {
 /// report its verdict in the exit status — what a CI job or a bisect script
 /// reads. **The plumbing, not the counts**: those have their own test beside
 /// the table they are frozen in.
+///
+/// Sabotage: accept a second depth, a second `--eval-file`, or an
+/// `--eval-file` with no path, and this fails.
 #[test]
 fn bench_runs_from_the_command_line_and_reports_its_verdict() {
     let output = engine().arg("bench").output().expect("the engine runs");
@@ -100,9 +103,12 @@ fn bench_runs_from_the_command_line_and_reports_its_verdict() {
     }
 }
 
-/// The network `bench --eval-file` names is the one searched, and at the
-/// depth the material counts are frozen at, its counts are not checked
+/// `bench --eval-file` counts a network's nodes rather than material's, and
+/// at the depth the material counts are frozen at it does not check its own
 /// against them.
+///
+/// Sabotage: have `bench::run` measure by material with a network given, or
+/// check a network's counts against the material ones, and this fails.
 #[test]
 fn bench_searches_with_the_eval_file_network() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("usi-process-bench.nnue");

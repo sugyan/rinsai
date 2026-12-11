@@ -834,8 +834,10 @@ mod tests {
     /// side's: it weighs the front half twice as heavily as the back, and only
     /// one input, Black's view of a black pawn, has a nonzero column.
     ///
-    /// Sabotage: swap the halves, or read the side to move's twice, and this
-    /// fails; the mirror test passes the swap.
+    /// Sabotage: swap the halves, or read the side to move's twice, in
+    /// `Accumulator::halves` or in `avx2.rs`'s `forward`, and this fails; the
+    /// mirror test passes either swap. Either mutation in `scalar.rs`'s
+    /// `forward` passes here on an AVX2 machine and fails the parity test.
     #[test]
     fn the_side_to_move_is_read_first() {
         let pawn = board_index(
@@ -871,8 +873,8 @@ mod tests {
     /// or round the hidden layers' shift to nearest, in `scalar::activate`;
     /// round the output down; or on AVX2, read the hidden layers' rows as
     /// columns or drop the output bias in `avx2.rs` — and this fails. Those
-    /// two in `scalar.rs` pass here on an AVX2 machine, which never runs
-    /// them, and fail the parity test.
+    /// two in `scalar.rs` pass this test on an AVX2 machine and fail the
+    /// parity test.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);
