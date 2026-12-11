@@ -2091,6 +2091,8 @@ mod tests {
 
     /// The size reported is the table's, not the request's: three MiB rounds
     /// down to two, and a size no allocator can give falls back to one.
+    ///
+    /// Sabotage: returning `DEFAULT_HASH_MB` turned this red.
     #[test]
     fn hash_mb_is_the_table_that_exists() {
         for mb in [1, 2, 4] {

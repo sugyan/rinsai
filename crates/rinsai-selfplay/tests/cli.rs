@@ -82,6 +82,9 @@ fn verify_exits_0_on_a_fresh_run_and_1_once_corrupted() {
 /// `dump | head` is a success: a reader that stops early is not a failure.
 /// The shard is grown until its dump outruns the largest default pipe buffer,
 /// so the dump meets the closed pipe however the two processes are scheduled.
+///
+/// Sabotage: reporting the final flush's broken pipe turned this red, the
+/// binary exiting 1.
 #[test]
 fn dump_into_a_closed_pipe_exits_0() {
     let dir = generated("dump");

@@ -379,6 +379,9 @@ mod tests {
     /// The build script hands over a full rev or the reason there is none,
     /// never both and never neither; the default takes the rev, or refuses
     /// with the reason.
+    ///
+    /// Sabotage: negating `default_rev`'s emptiness test turned this red; so
+    /// did the build script writing its rev where the reason goes.
     #[test]
     fn the_default_rev_is_the_builds_or_refused_with_its_reason() {
         assert_ne!(

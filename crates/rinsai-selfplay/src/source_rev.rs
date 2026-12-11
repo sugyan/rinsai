@@ -136,6 +136,11 @@ mod tests {
     /// modified, staged or untracked — is refused until it is committed,
     /// which moves the rev. Asked from the generator's directory, as the build
     /// script asks.
+    ///
+    /// Sabotage, each red here: `rev-list` without the pathspecs, at the
+    /// commits outside the sources; `--untracked-files=no`, at the untracked
+    /// source; the dotfile exclusion dropped, at the check after the
+    /// `.DS_Store`; `Cargo.lock` dropped from [`SOURCES`], at its modification.
     #[test]
     fn only_a_commit_to_the_sources_moves_the_rev() {
         let repo = Repo::new();
@@ -183,6 +188,9 @@ mod tests {
     /// Every workspace crate a source crate links, outside its
     /// dev-dependencies, is a source too, so a new dependency cannot fall out
     /// of the rev unnoticed.
+    ///
+    /// Sabotage: dropping `crates/rinsai-nnue` from [`SOURCES`] turned this
+    /// red.
     #[test]
     fn the_sources_hold_every_crate_the_generator_links() {
         let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

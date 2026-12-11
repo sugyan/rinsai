@@ -659,6 +659,9 @@ mod tests {
     /// dataset, so the run fails before its first game: zero still gets a
     /// slot, three MiB rounds down to two, and a size no allocator gives
     /// falls back.
+    ///
+    /// Sabotage: deleting `EnginePlayer::new`'s size check turned this red;
+    /// so did deleting only its refusal of zero.
     #[test]
     fn a_table_the_config_does_not_get_fails_the_run() {
         for hash_mb in [0, 3, usize::MAX] {
@@ -675,6 +678,7 @@ mod tests {
         }
     }
 
+    /// Sabotage: calling `progress` outside `catch_unwind` turned this red.
     #[test]
     fn a_panicking_progress_line_does_not_end_the_run() {
         let dir = Scratch::new("progress");
@@ -702,6 +706,8 @@ mod tests {
         }
     }
 
+    /// Sabotage: carrying on past the broken pipe turned this red, with 28
+    /// writes.
     #[test]
     fn dump_stops_with_success_at_a_broken_pipe() {
         let dir = Scratch::new("pipe");

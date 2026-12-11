@@ -741,6 +741,8 @@ mod tests {
 
     /// Between the bands, and past them, is refused rather than clamped. A
     /// mate in 0 is past them: its sign is lost, and no record carries one.
+    ///
+    /// Sabotage: letting `score_code` take `±MATE` again turned this red.
     #[test]
     fn a_score_in_no_band_is_refused() {
         for v in [
@@ -763,6 +765,9 @@ mod tests {
 
     /// Every stored value from 32000 out is refused rather than read as a mate
     /// of the wrong sign, and the mate band's edges decode to their plies.
+    ///
+    /// Sabotage: stretching `label_of`'s mate band over every value turned
+    /// this red at -32768.
     #[test]
     fn a_stored_score_past_the_mates_is_refused() {
         let label = |v: i16| {
