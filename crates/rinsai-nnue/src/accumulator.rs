@@ -323,8 +323,8 @@ mod tests {
         }
     }
 
-    /// An update of more inputs than one move changes, taken off or put on,
-    /// panics, saying so, rather than dropping the ones past [`MAX_CHANGED`].
+    /// An update of more than [`MAX_CHANGED`] inputs, taken off or put on,
+    /// panics, saying so, rather than dropping the ones past it.
     ///
     /// Sabotage: drop the bound on what is taken off, the bound on what is put
     /// on, or the whole assertion, and this fails.

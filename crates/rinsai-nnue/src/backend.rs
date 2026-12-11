@@ -84,7 +84,8 @@ impl Backend {
         }
     }
 
-    /// `out` as `bias` plus every one of `columns`.
+    /// `out` as `bias` plus every one of `columns`. A caller passes `bias` and
+    /// every column as long as `out`.
     pub(crate) fn refresh<'a>(
         self,
         out: &mut [i16],
@@ -102,7 +103,8 @@ impl Backend {
     }
 
     /// The raw output, before its scale, of `layers` on the side to move's
-    /// half `ours` and the other side's `theirs`.
+    /// half `ours` and the other side's `theirs`. A caller passes halves of one
+    /// length and `layers` of a network that wide.
     pub(crate) fn forward(
         self,
         layers: &Layers<'_>,
@@ -279,7 +281,8 @@ mod tests {
     ///
     /// Sabotage: swap `removed` and `added`, or `ours` and `theirs`, in
     /// `Backend::Scalar`'s arms, or have its refresh skip a column, and this
-    /// fails. The first swap fails no other test in this crate.
+    /// fails. On an AVX2 machine, the first swap fails no other test in this
+    /// crate.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scalar_backend_calls_the_scalar_code_in_order() {

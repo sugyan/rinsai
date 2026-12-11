@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use rinsai_nnue::testing::{Raw, Rng};
 
-/// The `(l1, l2, l3)` inference throughput is measured at.
+/// The network's `(l1, l2, l3)`.
 const SHAPE: (usize, usize, usize) = (256, 32, 32);
 
 fn main() -> ExitCode {

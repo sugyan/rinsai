@@ -105,7 +105,8 @@ fn bench_runs_from_the_command_line_and_reports_its_verdict() {
 
 /// `bench --eval-file` counts a network's nodes rather than material's, and
 /// at the depth the material counts are frozen at it does not check its own
-/// against them.
+/// against them. Both runs take the default depth, which the material run's
+/// "counts match" shows is that depth.
 ///
 /// Sabotage: have `bench::run` measure by material with a network given, or
 /// check a network's counts against the material ones, and this fails.
@@ -115,22 +116,27 @@ fn bench_searches_with_the_eval_file_network() {
     let (l1, l2, l3) = SIMD_SHAPE;
     let network = Raw::random(&mut Rng::new(1), l1, l2, l3);
     std::fs::write(&path, network.encode()).expect("the scratch directory is writable");
-    let total = |command: &mut Command| {
+    let bench = |command: &mut Command| {
         let output = command.output().expect("the engine runs");
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert!(output.status.success(), "{stdout}");
-        let total = stdout
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}{stderr}");
+        stdout
+    };
+    let total = |stdout: &str| {
+        stdout
             .lines()
             .find_map(|line| line.strip_prefix("total "))
             .and_then(|rest| rest.split_whitespace().next())
-            .map(str::to_owned);
-        total.unwrap_or_else(|| panic!("no total in {stdout}"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("no total in {stdout}"))
     };
-    let depth = "4";
-    let material = total(engine().args(["bench", depth]));
-    let searched = total(engine().args(["bench", depth, "--eval-file"]).arg(&path));
+    let material = bench(engine().arg("bench"));
+    assert!(material.contains("counts match"), "{material}");
+    let searched = bench(engine().args(["bench", "--eval-file"]).arg(&path));
     assert_ne!(
-        searched, material,
+        total(&searched),
+        total(&material),
         "the network's bench counted material's nodes"
     );
 }

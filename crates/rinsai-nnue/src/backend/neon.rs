@@ -1,6 +1,5 @@
 //! The kernels on NEON: whole vectors, and the rest of each slice to
-//! [`scalar`]. NEON is part of every target this module is compiled for, so
-//! nothing is detected.
+//! [`scalar`].
 
 use std::arch::aarch64::{
     int8x16_t, int16x8_t, uint8x16_t, vaddq_s16, vaddvq_s32, vdupq_n_s32, vdupq_n_u8, vget_low_s8,
