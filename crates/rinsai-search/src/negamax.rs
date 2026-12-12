@@ -408,6 +408,9 @@ pub struct NegamaxSearcher<C = RealClock> {
     /// Sticky. Once the budget is spent every frame returns at once without
     /// polling again, so an abandoned subtree cannot spend time on its way out.
     stopped: bool,
+    /// The score of the deepest iteration that searched every root move, or
+    /// `None` when none did. Reset per [`Searcher::search`].
+    completed_score: Option<Score>,
     /// What every deadline in this search is measured against. Its *origin* is
     /// read once per [`Searcher::search`], so the `info` line's elapsed and the
     /// budget's expiry cannot come from two timelines.
@@ -435,11 +438,13 @@ impl NegamaxSearcher<RealClock> {
         Self::with_hash_mb(DEFAULT_HASH_MB)
     }
 
-    /// A searcher with a table of `mb` MiB.
+    /// A searcher with a table of up to `mb` MiB; [`Self::hash_mb`] says how
+    /// large.
     ///
-    /// Callers: `rinsai bench`, and every test that does not want a quarter of a
-    /// gigabyte. **Not `setoption name USI_Hash`** — that resizes the table
-    /// the worker's searcher already owns, through [`Searcher::set_hash_mb`].
+    /// Callers: `rinsai bench`, `rinsai-selfplay`'s players, and every test that
+    /// does not want a quarter of a gigabyte. **Not `setoption name USI_Hash`** —
+    /// that resizes the table the worker's searcher already owns, through
+    /// [`Searcher::set_hash_mb`].
     #[must_use]
     pub fn with_hash_mb(mb: usize) -> Self {
         Self::with_clock(mb, RealClock::new())
@@ -447,7 +452,7 @@ impl NegamaxSearcher<RealClock> {
 }
 
 impl<C: Clock> NegamaxSearcher<C> {
-    /// A searcher with a table of `mb` MiB, timed by `clock`.
+    /// A searcher with a table of up to `mb` MiB, timed by `clock`.
     ///
     /// Callers: [`Self::with_hash_mb`], which supplies a [`RealClock`], and this
     /// module's budget tests, which supply one they drive themselves.
@@ -464,6 +469,7 @@ impl<C: Clock> NegamaxSearcher<C> {
             nodes: 0,
             seldepth: 0,
             stopped: false,
+            completed_score: None,
             clock,
             margin: Duration::from_millis(DEFAULT_DELIVERY_MARGIN_MS),
             nnue: None,
@@ -477,6 +483,23 @@ impl<C: Clock> NegamaxSearcher<C> {
     #[must_use]
     pub fn nodes(&self) -> u64 {
         self.nodes
+    }
+
+    /// The score of the last search's deepest iteration that searched every
+    /// root move — the value at `BestMove::Play`'s `completed_depth`, not the
+    /// last `info` line's. `None` when that search answered `Win` or `Resign`,
+    /// or no iteration finished. Caller: `rinsai-selfplay`, which labels
+    /// positions with it.
+    #[must_use]
+    pub fn completed_score(&self) -> Option<Score> {
+        self.completed_score
+    }
+
+    /// The table's real size in MiB, rounded down. Caller: `rinsai-selfplay`,
+    /// which will not label positions with a table its manifest does not state.
+    #[must_use]
+    pub fn hash_mb(&self) -> usize {
+        self.tt.mib()
     }
 
     /// One root, all of its moves, at one depth.
@@ -1204,6 +1227,7 @@ impl<C: Clock> Searcher for NegamaxSearcher<C> {
         self.nodes = 0;
         self.seldepth = 0;
         self.stopped = false;
+        self.completed_score = None;
         // Ages the table, so entries from the previous `go` still answer
         // probes but lose every replacement contest against this search's own
         // — or empties it, when a new network left it stale. ⚠️ After
@@ -1286,6 +1310,7 @@ impl<C: Clock> Searcher for NegamaxSearcher<C> {
             // every root move was searched at this depth.
             if !self.stopped {
                 completed_depth = depth;
+                self.completed_score = Some(score);
             }
             // ⚠️ Taking the answer from a *partial* iteration is safe for
             // exactly one reason: the root list was re-seeded below with the
@@ -1993,6 +2018,88 @@ mod tests {
         };
         assert_eq!(published, 4, "the depth limit was not reached");
         assert_eq!(i64::from(completed_depth), published);
+    }
+
+    /// `completed_score` is the score of the iteration `completed_depth`
+    /// names, not the last `info` line's: under a node cap that lands inside
+    /// an iteration, the two lines differ, and only the finished one is a
+    /// position's value.
+    ///
+    /// ⚠️ **The cap is load-bearing**: the first two assertions are what keep
+    /// the fixture able to tell the two lines apart.
+    ///
+    /// Sabotage: assigning `completed_score` outside the `if !self.stopped`
+    /// guard turned this red, reporting the interrupted line's -455 where the
+    /// finished line read -515.
+    #[test]
+    fn the_completed_score_is_the_finished_iterations() {
+        let args = "sfen l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1";
+        let limits = Limits {
+            depth: Some(6),
+            nodes: Some(20_000),
+            ..Limits::default()
+        };
+        let sink = Lines::default();
+        let mut searcher = searcher();
+        let best = searcher.search(&job(game(args), limits), &sink);
+        let lines = sink.take();
+        let BestMove::Play {
+            completed_depth, ..
+        } = best
+        else {
+            panic!("the fixture has legal moves");
+        };
+        let last = lines.last().expect("the search reported something");
+        let finished = lines
+            .iter()
+            .find(|line| field(line, "depth") == i64::from(completed_depth))
+            .expect("the completed iteration published a line");
+        assert!(
+            field(last, "depth") > i64::from(completed_depth),
+            "the cap did not interrupt an iteration: {lines:?}"
+        );
+        assert_ne!(
+            field(last, "cp"),
+            field(finished, "cp"),
+            "the interrupted line scores the same, so this proves nothing: {lines:?}"
+        );
+        assert_eq!(
+            searcher.completed_score().map(|s| i64::from(s.get())),
+            Some(field(finished, "cp"))
+        );
+    }
+
+    /// A search that answers without deepening leaves no score behind, even
+    /// on a searcher whose previous search left one.
+    ///
+    /// Sabotage: moving the reset below the declaration's early return turned
+    /// this red with the startpos search's score left behind.
+    #[test]
+    fn no_score_survives_a_search_that_searched_nothing() {
+        const STUCK: &str = "sfen GGRBKBRGG/PPPPPPPPP/9/9/9/9/9/9/4k4 b - 1";
+        let mut searcher = searcher();
+        let best = searcher.search(&job(game("startpos"), depth(2)), &SilentSink);
+        assert!(matches!(best, BestMove::Play { .. }));
+        assert!(
+            searcher.completed_score().is_some(),
+            "the first search must leave a score, or the second proves nothing"
+        );
+        let best = searcher.search(&job(game(STUCK), depth(2)), &SilentSink);
+        assert_eq!(best, BestMove::Win);
+        assert_eq!(searcher.completed_score(), None);
+    }
+
+    /// The size reported is the table's, not the request's: three MiB rounds
+    /// down to two, and a size no allocator can give falls back to one.
+    ///
+    /// Sabotage: returning `DEFAULT_HASH_MB` turned this red.
+    #[test]
+    fn hash_mb_is_the_table_that_exists() {
+        for mb in [1, 2, 4] {
+            assert_eq!(NegamaxSearcher::with_hash_mb(mb).hash_mb(), mb);
+        }
+        assert_eq!(NegamaxSearcher::with_hash_mb(3).hash_mb(), 2);
+        assert_eq!(NegamaxSearcher::with_hash_mb(usize::MAX).hash_mb(), 1);
     }
 
     #[test]

@@ -60,6 +60,8 @@ rinsai/
 │   │                      #      the accumulator
 │   ├── rinsai-search/     # lib: αβ + TT + qsearch + time management + repetition + eval
 │   │                      #      the only crate that depends on shunsai
+│   ├── rinsai-selfplay/   # bin + lib: self-play data generation — the record format,
+│   │                      #      shards and their manifests
 │   ├── rinsai/            # bin: the engine. USI on stdio by default
 │   └── xtask/             # bin: fetch-floodgate / gen-openings / sprt;
 │                          #      fetch-net and release join later
@@ -80,7 +82,7 @@ An entry marked with a phase arrives then; everything else exists today.
 | `rinsai-game` | E0 (exists) | a rules layer is a library on its own terms, and this is the one crate here meant to publish |
 | `rinsai-nnue` | E3 (exists) | SIMD backends (NEON / AVX2) and PyTorch-parity tests want their own test surface. **Draw the boundary carefully**: the accumulator stack parallels the *search* stack, so `nnue` owns pure inference and the `Accumulator` type, while pushing and popping it stays in the search. |
 | `rinsai-protocol` | when one is needed | a **session layer** shared by the USI and CSA front ends, should they grow one above the `SearchDriver` and `Game` they already share. **Not** the line-oriented loop, and **not** a codec — the two protocols share no grammar, no move notation (`+7776FU` against `7g7f`) and no state machine. |
-| `rinsai-selfplay` | E3 | data generation drives the search library in-process rather than over USI, so it needs its own binary |
+| `rinsai-selfplay` | E3 (exists) | data generation drives the search library in-process rather than over USI, so it needs its own binary |
 
 **One binary, not two.** USI on stdio is the default mode — that is what a GUI and [Ayane](https://github.com/yaneurao/Ayane) do: launch the executable and speak USI — and `--csa` selects the floodgate client. Two binaries would each embed the network and duplicate the time-management and search-driver glue.
 
@@ -91,7 +93,7 @@ An entry marked with a phase arrives then; everything else exists today.
 | Artifact | Where it lives | What is committed instead |
 |---|---|---|
 | Evaluation networks | **GitHub Releases**, named by content hash | `NETS.md`: hash → training run → URL, and a pointer to the `STRENGTH.md` entry rather than a second copy of its numbers |
-| Self-play data | **Object storage** | the shard manifest: generator rev, seed, position count, opening set, label depth, checksum |
+| Self-play data | **Object storage**, each shard compressed with the external `zstd` | the shard manifest under `data/selfplay/`: generator rev, seed, position count, opening set, label depth, checksum of the uncompressed shard |
 | Game records, SPRT logs | local + object storage | `STRENGTH.md`: the verdict and the conditions it was reached under, plus positions the engine misplayed, as test fixtures |
 
 A `halfkp_256x2-32-32` network is almost entirely its feature transformer (`INPUT_DIM` × 256 × int16, about 61 MiB), and E3–E4 produce dozens across generations; self-play data runs to tens of GB per generation. Neither belongs in git. The registry and the manifests do: they are the provenance chain that the pre-release scan and a WCSC appeal document both need. **The ledger is the artifact that has to be version-controlled — the weights are not.**
@@ -165,7 +167,7 @@ issue, and does not hold E1 open.
 - **Start at `halfkp_256x2-32-32`.** HalfKP — the own king's square crossed with every non-king piece's placement, in `rinsai-nnue`'s own numbering — per perspective, ×2 perspectives → 256×2 → 32 → 32 → 1. Larger networks do not pay at first-generation data quality; iteration speed is what matters.
 - **Dirty pieces are computed engine-side** from `piece_at` reads before `do_move`, leaving shunsai untouched. A `DirtyPieces`-returning API is considered *with measurement* only if it shows up in a profile. The accumulator stack parallels the search stack; refresh on own-king moves.
 - int16/int8 quantization with both SIMD backends (NEON for the development machine and aarch64 VMs, AVX2/VNNI for x86 production).
-- **Training written from scratch in PyTorch.** YaneuraOu's learner, nnue-pytorch and tanuki- are all GPL — readable, not portable; the recipes are ideas and therefore free. **The data format is also in-house**: fixed-length records of about 40 B, zstd shards, a manifest carrying generator rev and seed. Deliberately *not* PackedSfen-compatible.
+- **Training written from scratch in PyTorch.** YaneuraOu's learner, nnue-pytorch and tanuki- are all GPL — readable, not portable; the recipes are ideas and therefore free. **The data format is also in-house**: fixed-length records of 40 B in uncompressed shards, a manifest carrying generator rev and seed. The external `zstd` compresses shards for storage and transfer; they are decompressed before `verify` or training. Deliberately *not* PackedSfen-compatible.
 - **Data bootstrap**: generation 0 is self-play by the finished E1 engine (random openings, depth 6–9 labels), **100 M positions** (20–50 M floor), plus own re-labelling of floodgate game positions. Generation runs on CPU spot fleets (aarch64 spot is cheap and compounds with the NEON work); training on an **L4/A10G-class GPU for 1–3 days**, inside the monthly budget. MPS is for prototyping only.
 - **Generational iteration**: new network → self-play → 300–500 M positions per generation at depth 8–10 → retrain. Two to four generations give a marked gain. **Mix in a few percent of entering-king and declaration positions** — a classic NNUE weakness, and E2's declaration code is reused to generate them.
 - Experiment tracking: wandb with local JSONL duplication; evaluation files named by content hash, registered in `NETS.md`, one-to-one with a git tag.

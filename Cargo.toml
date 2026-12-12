@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/rinsai-game", "crates/rinsai-nnue", "crates/rinsai-search", "crates/rinsai", "crates/xtask"]
+members = [
+    "crates/rinsai-game",
+    "crates/rinsai-nnue",
+    "crates/rinsai-search",
+    "crates/rinsai-selfplay",
+    "crates/rinsai",
+    "crates/xtask",
+]
 
 # Crates are split when there is a reason, not up front.
 

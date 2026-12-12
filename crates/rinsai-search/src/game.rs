@@ -291,7 +291,9 @@ impl Game {
         self.board.side_to_move()
     }
 
-    /// Whether the side to move is in check.
+    /// Whether the side to move is in check. Caller outside this crate:
+    /// `rinsai-selfplay verify`, which recomputes every record's in-check flag
+    /// with it.
     #[must_use]
     pub fn in_check(&self) -> bool {
         self.board.in_check()
