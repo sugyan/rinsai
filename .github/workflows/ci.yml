@@ -108,6 +108,26 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
 
+  # The trainer. Its parity tests run the engine's side through cargo.
+  train:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: train
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: train/.python-version
+      - run: pip install uv
+      # `--locked` makes a stale uv.lock a failure, as for Cargo.lock.
+      - run: uv sync --locked
+      - run: uv run ruff format --check
+      - run: uv run ruff check
+      - run: uv run pytest
+
   # `rust-version = "1.88"` is only true if something checks it, on each
   # vector backend.
   msrv:

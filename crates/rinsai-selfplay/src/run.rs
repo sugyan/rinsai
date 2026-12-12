@@ -430,8 +430,7 @@ fn check_record(bytes: &[u8; RECORD_BYTES]) -> Result<(), String> {
 /// `-`. Starts at record `skip`, and stops after `count` when given, or with
 /// success at a broken pipe.
 ///
-/// Caller to come: the trainer's reader, whose parity test compares its
-/// decoding against these lines.
+/// The trainer's parity tests under `train/tests` read these lines.
 pub fn dump(
     path: &Path,
     skip: usize,

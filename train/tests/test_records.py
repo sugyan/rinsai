@@ -1,0 +1,197 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from rinsai_train.records import RECORD_BYTES, Records, decode, read_shard
+from tests.support import cargo_run, dump, parse_sfen, stored_score, usi_move
+
+MATSURI = "l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1"
+
+# `record.rs`'s golden records: startpos with 7g7f, cp 37, a win; and the
+# matsuri position with N*3b, cp -123, a loss.
+# fmt: off
+STARTPOS_RECORD = bytes([
+    0x25, 0x00, 0x3d, 0x1e, 0xa4, 0xe8, 0xf1, 0xa2, 0x45, 0x8b, 0x16, 0x2d, 0x7a, 0xbc,
+    0xa8, 0x8c, 0x41, 0x4c, 0x1b, 0xc3, 0x19, 0x34, 0x06, 0x52, 0x63, 0x28, 0x38, 0x06,
+    0x54, 0x63, 0x28, 0x34, 0x06, 0x32, 0x6f, 0x0c, 0x66, 0xc8, 0x18, 0x04,
+])
+MATSURI_RECORD = bytes([
+    0x85, 0xff, 0x54, 0x0a, 0x61, 0xe5, 0x56, 0xb8, 0x06, 0x00, 0xd0, 0x60, 0x01, 0x32,
+    0xb9, 0xc4, 0x31, 0x88, 0x59, 0x43, 0x24, 0x88, 0x84, 0x62, 0x13, 0x89, 0xc1, 0xce,
+    0x18, 0xc2, 0x90, 0x31, 0x1c, 0xf1, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00,
+])
+# fmt: on
+
+
+def one(record: bytes) -> np.ndarray:
+    return np.frombuffer(record, dtype=np.uint8).reshape(1, RECORD_BYTES)
+
+
+def flip(record: bytes, *bits: int) -> bytes:
+    """`record` with each of its stream's `bits` flipped."""
+    out = bytearray(record)
+    for k in bits:
+        out[4 + k // 8] ^= 1 << (k % 8)
+    return bytes(out)
+
+
+def piece_bit(i: int) -> int:
+    """The first bit of the `i`-th piece's code."""
+    return 5 + 81 + 5 * i
+
+
+def with_score(record: bytes, score: int) -> bytes:
+    return score.to_bytes(2, "little", signed=True) + record[2:]
+
+
+def with_move(record: bytes, code: int) -> bytes:
+    return record[:2] + code.to_bytes(2, "little") + record[4:]
+
+
+def expected_from_dump(lines: list[list[str]]) -> dict[str, np.ndarray]:
+    boards, hands, sides = zip(*(parse_sfen(line[0]) for line in lines), strict=True)
+    return {
+        "board": np.stack(boards),
+        "hands": np.stack(hands),
+        "side_to_move": np.array(sides),
+        "score": np.array([stored_score(line[1]) for line in lines]),
+        "result": np.array([["loss", "draw", "win"].index(line[3]) for line in lines]),
+        "in_check": np.array([line[4] == "check" for line in lines]),
+        "capture": np.array([line[5] == "capture" for line in lines]),
+    }
+
+
+def assert_reads_as_dump(records: Records, lines: list[list[str]]) -> None:
+    assert len(records) == len(lines)
+    for field, expected in expected_from_dump(lines).items():
+        np.testing.assert_array_equal(getattr(records, field), expected, err_msg=field)
+    assert [usi_move(int(code)) for code in records.move] == [line[2] for line in lines]
+
+
+def test_a_generated_shard_reads_as_dump_reads_it(small_records, small_dump):
+    """Every field of every record of real generator output, against the
+    engine's own decoder.
+
+    ⚠️ The fixture is what makes this able to fail, so what it holds is
+    asserted: both sides to move, checks, captures, drops, promotions,
+    promoted pieces, both hands holding pieces at once, all three results,
+    and mate scores of both signs.
+
+    Sabotage: swapping the check and capture bits turned this red; so did
+    stacking the hands White first."""
+    records = small_records
+    assert_reads_as_dump(records, small_dump)
+
+    assert set(np.unique(records.side_to_move)) == {0, 1}
+    assert records.in_check.any() and records.capture.any()
+    assert ((records.move & 0x7F) > 81).any(), "no drop"
+    assert (records.move >> 14 & 1).any(), "no promotion"
+    assert ((records.board & 15) > 8).any(), "no promoted piece on the board"
+    both = (records.hands[:, 0].sum(axis=1) > 0) & (records.hands[:, 1].sum(axis=1) > 0)
+    assert both.any(), "no position with both hands holding pieces"
+    assert set(np.unique(records.result)) == {0, 1, 2}
+    mates = records.score[np.abs(records.score.astype(np.int32)) > 30000]
+    assert (mates > 0).any() and (mates < 0).any(), "no mate of each sign"
+
+
+def test_the_golden_records_decode_to_their_fields():
+    """`record.rs`'s golden bytes, read field by field.
+
+    Sabotage: reading piece codes most significant bit first turned this red;
+    so did stacking the hands White first."""
+    startpos = decode(one(STARTPOS_RECORD))
+    board, hands, side = parse_sfen(
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
+    )
+    np.testing.assert_array_equal(startpos.board[0], board)
+    np.testing.assert_array_equal(startpos.hands[0], hands)
+    assert (startpos.side_to_move[0], startpos.score[0], startpos.result[0]) == (side, 37, 2)
+    assert usi_move(int(startpos.move[0])) == "7g7f"
+    assert not startpos.in_check[0] and not startpos.capture[0]
+
+    matsuri = decode(one(MATSURI_RECORD))
+    board, hands, side = parse_sfen(MATSURI)
+    np.testing.assert_array_equal(matsuri.board[0], board)
+    np.testing.assert_array_equal(matsuri.hands[0], hands)
+    assert (matsuri.side_to_move[0], matsuri.score[0], matsuri.result[0]) == (side, -123, 0)
+    assert usi_move(int(matsuri.move[0])) == "N*3b"
+
+
+def test_each_score_bands_edges_read_as_dump_reads_them(tmp_path: Path):
+    """Each score band's edges and both 連続王手 scores.
+
+    Sabotage: refusing ±31999 turned this red."""
+    scores = [0, 29999, -29999, 30000, -30000, 30001, -30001, 31999, -31999]
+    shard = tmp_path / "bands.bin"
+    shard.write_bytes(b"".join(with_score(STARTPOS_RECORD, v) for v in scores))
+    records = decode(read_shard(shard))
+    np.testing.assert_array_equal(records.score, scores)
+    assert_reads_as_dump(records, dump(shard))
+
+
+def gold_owner_bits_swapped() -> bytes:
+    """The matsuri record, whose hands hold one gold each, with its gold owner
+    bits `0 1` swapped to `1 0`."""
+    board, hands, _ = parse_sfen(MATSURI)
+    on_board = int((board != 0).sum())
+    before_gold = int(hands[:, :4].sum())
+    gold = piece_bit(on_board) + before_gold
+    return flip(MATSURI_RECORD, gold, gold + 1)
+
+
+TO_7F = 60 << 7
+REFUSED = [
+    ("result code 3", flip(STARTPOS_RECORD, 1)),
+    ("piece code", flip(STARTPOS_RECORD, piece_bit(0) + 1)),
+    ("piece code", flip(STARTPOS_RECORD, piece_bit(0), piece_bit(0) + 2, piece_bit(0) + 3)),
+    ("census", flip(STARTPOS_RECORD, piece_bit(0), piece_bit(0) + 1, piece_bit(0) + 2)),
+    ("census", flip(STARTPOS_RECORD, piece_bit(0) + 1, piece_bit(0) + 3)),
+    ("more than 40", flip(STARTPOS_RECORD, 5 + 3)),
+    ("owner bits", gold_owner_bits_swapped()),
+    ("non-zero bits", flip(STARTPOS_RECORD, 287)),
+    *[("score", with_score(STARTPOS_RECORD, v)) for v in (32000, -32000, 32767, -32768)],
+    *[
+        ("move code", with_move(STARTPOS_RECORD, code))
+        for code in (
+            61 | TO_7F | 1 << 15,
+            82 | TO_7F | 1 << 14,
+            61,
+            61 | 82 << 7,
+            TO_7F,
+            89 | TO_7F,
+        )
+    ],
+]
+
+
+@pytest.mark.parametrize(("reason", "record"), REFUSED)
+def test_a_record_rust_refuses_is_refused(reason: str, record: bytes, tmp_path: Path):
+    """Each corruption `record.rs`'s refusal tests make, refused here for the
+    same reason and by `dump` too, behind a valid record so the refusal
+    names the second.
+
+    Sabotage: dropping the owner-order check turned its owner-bits case red;
+    taking the score's absolute value in int16, its -32768 case; dropping the
+    more-than-40 check, its more-than-40 case."""
+    with pytest.raises(ValueError, match=f"record 1: .*{reason}"):
+        decode(np.vstack([one(STARTPOS_RECORD), one(record)]))
+    shard = tmp_path / "refused.bin"
+    shard.write_bytes(record)
+    assert cargo_run("rinsai-selfplay", ["dump", str(shard)], check=False).returncode == 1
+
+
+def test_a_shard_of_no_whole_number_of_records_is_refused(tmp_path: Path):
+    """A shard cut mid-record is refused here and by `dump`; an empty one is no
+    records.
+
+    Sabotage: dropping the whole-number check turned this red; so did
+    memory-mapping the empty shard."""
+    shard = tmp_path / "short.bin"
+    shard.write_bytes(STARTPOS_RECORD + b"\0")
+    with pytest.raises(ValueError, match="whole number"):
+        read_shard(shard)
+    assert cargo_run("rinsai-selfplay", ["dump", str(shard)], check=False).returncode == 1
+    empty = tmp_path / "empty.bin"
+    empty.write_bytes(b"")
+    assert len(decode(read_shard(empty))) == 0
