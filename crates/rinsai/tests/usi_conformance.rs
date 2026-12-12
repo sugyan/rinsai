@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rinsai_nnue::testing::Raw;
-use rinsai_nnue::{Accumulator, Network};
+use rinsai_nnue::{Accumulator, Activations, Network};
 use rinsai_search::{
     BestMove, Game, InfoSink, Limits, NegamaxSearcher, Score, SearchJob, Searcher,
 };
@@ -105,8 +105,13 @@ impl Searcher for CapturingSearcher {
     }
 
     fn set_network(&mut self, network: Option<Arc<Network>>) {
-        let constant =
-            network.map(|network| network.evaluate(&Accumulator::new(&network), Color::Black));
+        let constant = network.map(|network| {
+            network.evaluate(
+                &Accumulator::new(&network),
+                Color::Black,
+                &mut Activations::default(),
+            )
+        });
         self.recorded.networks.lock().unwrap().push(constant);
     }
 }

@@ -1,8 +1,8 @@
-//! Networks built in memory, for tests.
+//! Networks built in memory.
 //!
-//! Callers: this crate's tests, and through the `testing` feature those of
-//! `rinsai-search` and `rinsai`, which need a network with weights and no file
-//! is committed.
+//! Callers: this crate's tests; and through the `testing` feature, the tests
+//! of `rinsai-search` and `rinsai`, which need a network with weights and no
+//! file is committed, and the `random-network` example.
 
 use std::fmt;
 
@@ -11,13 +11,17 @@ use shogi_core::{Color, Hand, PartialPosition, Piece, Square};
 #[cfg(test)]
 use shogi_usi_parser::FromUsi;
 
-#[cfg(test)]
-use crate::Accumulator;
 use crate::features::INPUT_DIM;
 #[cfg(test)]
 use crate::features::active_features;
 use crate::network::{HALFKP, MAGIC, VERSION};
+#[cfg(test)]
+use crate::{Accumulator, Activations};
 use crate::{Network, load_network};
+
+/// A network shape, `(l1, l2, l3)`, on which every vector kernel has a whole
+/// vector and a tail on both vector backends.
+pub const SIMD_SHAPE: (usize, usize, usize) = (36, 33, 33);
 
 /// The drop-heavy middlegame ("matsuri").
 #[cfg(test)]
@@ -48,7 +52,11 @@ pub(crate) fn evaluate(network: &Network, position: &PartialPosition) -> i32 {
     for perspective in Color::all() {
         accumulator.refresh(network, perspective, active(position, perspective));
     }
-    network.evaluate(&accumulator, position.side_to_move())
+    network.evaluate(
+        &accumulator,
+        position.side_to_move(),
+        &mut Activations::default(),
+    )
 }
 
 /// `position` turned through 180°, with the colours, the hands and the side to

@@ -613,8 +613,8 @@ impl<C: Clock> NegamaxSearcher<C> {
     }
 
     /// The static evaluation of `board`, the position at `ply`.
-    fn evaluate(&self, board: &Position, ply: usize) -> Score {
-        match self.network() {
+    fn evaluate(&mut self, board: &Position, ply: usize) -> Score {
+        match self.network_mut() {
             Some(nnue) => nnue.evaluate(ply, board),
             None => eval::evaluate(board),
         }
@@ -778,7 +778,7 @@ impl<C: Clock> NegamaxSearcher<C> {
         // One static evaluation per node at most, for whichever of the pass
         // and futility asks first.
         let mut evaluation = None;
-        let mut evaluate = |searcher: &Self, board: &Position| {
+        let mut evaluate = |searcher: &mut Self, board: &Position| {
             *evaluation.get_or_insert_with(|| searcher.evaluate(board, ply))
         };
 
@@ -1369,7 +1369,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use rinsai_nnue::testing::{Raw, Rng};
+    use rinsai_nnue::testing::{Raw, Rng, SIMD_SHAPE};
     use shogi_core::{Hand, ToUsi};
 
     use super::*;
@@ -2405,7 +2405,7 @@ mod tests {
     /// Sabotage, both directions: give root move 0 `budget` rather than
     /// `first_move`, which fails the precondition below along with the two
     /// tests above; or give `first_move` to every root move, which fails
-    /// `floor < whole` here and nowhere else.
+    /// `floor < whole` here.
     #[test]
     fn a_node_limit_is_honoured_inside_a_quiescence_subtree() {
         assert_the_relief_spans_a_poll();
@@ -2977,7 +2977,7 @@ mod tests {
     /// before its turn comes. All three properties are asserted.
     ///
     /// Sabotage: pass `false` for `in_check` at the reduction's call and this
-    /// goes red, with `rinsai`'s two `bench` tests.
+    /// goes red, with `rinsai`'s frozen material counts.
     #[test]
     fn an_evasion_is_never_reduced() {
         /// Whether `mv` neither captures, promotes nor gives check on `board`.
@@ -3686,7 +3686,8 @@ mod tests {
     /// evaluated at.
     #[test]
     fn every_evaluation_reads_the_accumulator_its_board_refreshes_to() {
-        let raw = Raw::random(&mut Rng::new(3), 8, 4, 4);
+        let (l1, l2, l3) = SIMD_SHAPE;
+        let raw = Raw::random(&mut Rng::new(8), l1, l2, l3);
         for (args, d) in [("startpos", 5), (DROP_HEAVY_FIXTURE, 4)] {
             let mut searcher = networked(&raw);
             searcher.nnue.as_mut().expect("a network").start_audit();

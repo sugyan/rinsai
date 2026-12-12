@@ -13,7 +13,7 @@ publish = false
 workspace = true
 
 [features]
-# The in-memory network builders in `testing`, for other crates' tests.
+# The in-memory network builders in `testing`, outside this crate's tests.
 testing = []
 
 [dependencies]
@@ -21,3 +21,7 @@ shogi_core.workspace = true
 
 [dev-dependencies]
 shogi_usi_parser.workspace = true
+
+[[example]]
+name = "random-network"
+required-features = ["testing"]

@@ -8,7 +8,9 @@
 use core::fmt;
 use std::sync::Arc;
 
-use rinsai_nnue::{Accumulator, Network, active_features, board_index, hand_index};
+use rinsai_nnue::{
+    Accumulator, Activations, MAX_CHANGED, Network, active_features, board_index, hand_index,
+};
 use shogi_core::{Color, Move, Piece, PieceKind};
 use shunsai::Position;
 
@@ -32,6 +34,7 @@ pub(crate) struct Nnue {
     network: Arc<Network>,
     /// One per ply, the root's at 0.
     accumulators: Vec<Accumulator>,
+    activations: Activations,
     /// `changes[ply]` took the position at `ply - 1` to the one at `ply`.
     changes: Vec<Change>,
     /// Whether the current search reads the network: both kings stand on its
@@ -54,6 +57,7 @@ impl Nnue {
     pub(crate) fn new(network: Arc<Network>) -> Self {
         Self {
             accumulators: (0..=MAX_PLY).map(|_| Accumulator::new(&network)).collect(),
+            activations: Activations::default(),
             changes: vec![Change::Pass; MAX_PLY + 1],
             network,
             active: false,
@@ -116,14 +120,15 @@ impl Nnue {
     /// recorded for `ply` reached, from the one at `ply - 1`.
     pub(crate) fn enter(&mut self, ply: usize, board: &Position) {
         let (parents, rest) = self.accumulators.split_at_mut(ply);
+        let parent = &parents[ply - 1];
         let accumulator = &mut rest[0];
-        accumulator.clone_from(&parents[ply - 1]);
         let Change::Move {
             mv,
             moved,
             captured,
         } = self.changes[ply]
         else {
+            accumulator.clone_from(parent);
             return;
         };
         let mover = moved.color();
@@ -167,16 +172,24 @@ impl Nnue {
                     );
                 }
             }
-            accumulator.update(&self.network, perspective, removed.get(), added.get());
+            accumulator.update_from(
+                parent,
+                &self.network,
+                perspective,
+                removed.get(),
+                added.get(),
+            );
         }
     }
 
     /// The network's evaluation of `board`, the position at `ply`, for its
     /// side to move, kept inside the evaluation band.
-    pub(crate) fn evaluate(&self, ply: usize, board: &Position) -> Score {
-        let centipawns = self
-            .network
-            .evaluate(&self.accumulators[ply], board.side_to_move());
+    pub(crate) fn evaluate(&mut self, ply: usize, board: &Position) -> Score {
+        let centipawns = self.network.evaluate(
+            &self.accumulators[ply],
+            board.side_to_move(),
+            &mut self.activations,
+        );
         let score = Score::cp(centipawns).clamp_to_eval();
         #[cfg(test)]
         if let Some(audit) = &self.audit {
@@ -223,10 +236,11 @@ fn refresh(network: &Network, accumulator: &mut Accumulator, board: &Position, p
     );
 }
 
-/// The at most two inputs one move turns off, or on, in one view.
+/// The inputs one move turns off, or on, in a view whose own king did not
+/// move.
 #[derive(Default)]
 struct Inputs {
-    inputs: [usize; 2],
+    inputs: [usize; MAX_CHANGED],
     len: usize,
 }
 
@@ -266,7 +280,11 @@ impl Audit {
             nnue.accumulators[ply], reference,
             "the accumulator at ply {ply} is not its board's"
         );
-        let centipawns = nnue.network.evaluate(&reference, board.side_to_move());
+        let centipawns = nnue.network.evaluate(
+            &reference,
+            board.side_to_move(),
+            &mut Activations::default(),
+        );
         assert_eq!(
             score,
             Score::cp(centipawns).clamp_to_eval(),
@@ -327,7 +345,7 @@ fn reference(network: &Network, board: &Position) -> Accumulator {
 mod tests {
     use core::ops::ControlFlow;
 
-    use rinsai_nnue::testing::{Raw, Rng};
+    use rinsai_nnue::testing::{Raw, Rng, SIMD_SHAPE};
     use shogi_core::PartialPosition;
     use shogi_usi_parser::FromUsi;
 
@@ -406,6 +424,9 @@ mod tests {
     /// `before_pass` and `enter` alone and checked after every move and pass
     /// against one refreshed from the board. The coverage assertion says every
     /// kind of change with arithmetic of its own was made.
+    ///
+    /// Sabotage: on AVX2, have the update drop its scalar tail or take an
+    /// added column off, and this fails.
     #[test]
     fn an_accumulator_carried_by_moves_is_the_one_its_board_refreshes_to() {
         const FIXTURES: [&str; 3] = [
@@ -413,7 +434,8 @@ mod tests {
             "sfen l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1",
             "sfen 9/9/3p1p3/4k4/3P1P3/9/9/4K4/9 b GSgs 1",
         ];
-        let network = Arc::new(Raw::random(&mut Rng::new(1), 8, 4, 4).load());
+        let (l1, l2, l3) = SIMD_SHAPE;
+        let network = Arc::new(Raw::random(&mut Rng::new(1), l1, l2, l3).load());
         let mut nnue = Nnue::new(Arc::clone(&network));
         let mut rng = Rng::new(2);
         let mut coverage = Coverage::default();

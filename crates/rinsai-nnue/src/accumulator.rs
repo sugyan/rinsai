@@ -4,6 +4,11 @@ use shogi_core::Color;
 
 use crate::network::Network;
 
+/// The most inputs one move turns off, or on, in a view whose own king did
+/// not move: a capture turns off the piece that moved and the piece it took,
+/// and turns on the piece where it arrived and the one that went into hand.
+pub const MAX_CHANGED: usize = 2;
+
 /// The feature transformer's output for both sides' views of one position: in
 /// each, the bias plus the column of every active input.
 ///
@@ -53,48 +58,59 @@ impl Accumulator {
         features: impl IntoIterator<Item = usize>,
     ) {
         let half = self.half_mut(network, perspective);
-        half.copy_from_slice(network.ft_bias());
-        for feature in features {
-            for (value, &weight) in half.iter_mut().zip(network.ft_column(feature)) {
-                *value += weight;
-            }
-        }
+        let columns = features
+            .into_iter()
+            .map(|feature| network.ft_column(feature));
+        network.backend().refresh(half, network.ft_bias(), columns);
     }
 
-    /// Takes `perspective`'s half from one position to the next: the columns of
-    /// `removed` come off, then the columns of `added` go on.
+    /// Writes `perspective`'s half as `parent`'s, with the columns of
+    /// `removed` taken off and those of `added` put on: one move on from the
+    /// position `parent` holds.
     ///
-    /// ⚠️ Removals go first. Every partial sum is then over a subset of one of
-    /// the two positions' inputs, which is what the network's bound covers;
-    /// adding first can pass through more than [`MAX_ACTIVE`] inputs and
-    /// overflow.
+    /// ⚠️ Writes that half only. The other is whatever `self` held.
     ///
-    /// [`MAX_ACTIVE`]: crate::MAX_ACTIVE
-    pub fn update(
+    /// Panics on more than [`MAX_CHANGED`] inputs either way.
+    pub fn update_from(
         &mut self,
+        parent: &Accumulator,
         network: &Network,
         perspective: Color,
         removed: &[usize],
         added: &[usize],
     ) {
-        let half = self.half_mut(network, perspective);
-        for &feature in removed {
-            for (value, &weight) in half.iter_mut().zip(network.ft_column(feature)) {
-                *value -= weight;
-            }
+        assert!(
+            removed.len() <= MAX_CHANGED && added.len() <= MAX_CHANGED,
+            "more than MAX_CHANGED inputs changed"
+        );
+        let mut removed_columns = [&[][..]; MAX_CHANGED];
+        for (column, &feature) in removed_columns.iter_mut().zip(removed) {
+            *column = network.ft_column(feature);
         }
-        for &feature in added {
-            for (value, &weight) in half.iter_mut().zip(network.ft_column(feature)) {
-                *value += weight;
-            }
+        let mut added_columns = [&[][..]; MAX_CHANGED];
+        for (column, &feature) in added_columns.iter_mut().zip(added) {
+            *column = network.ft_column(feature);
         }
+        let from = parent.half(network, perspective);
+        network.backend().update(
+            self.half_mut(network, perspective),
+            from,
+            &removed_columns[..removed.len()],
+            &added_columns[..added.len()],
+        );
     }
 
     /// The side to move's half, then the other side's.
     pub(crate) fn halves(&self, network: &Network, side_to_move: Color) -> (&[i16], &[i16]) {
+        (
+            self.half(network, side_to_move),
+            self.half(network, side_to_move.flip()),
+        )
+    }
+
+    fn half(&self, network: &Network, perspective: Color) -> &[i16] {
         let width = self.width(network);
-        let half = |color: Color| &self.values[color.array_index() * width..][..width];
-        (half(side_to_move), half(side_to_move.flip()))
+        &self.values[perspective.array_index() * width..][..width]
     }
 
     fn half_mut(&mut self, network: &Network, perspective: Color) -> &mut [i16] {
@@ -121,20 +137,33 @@ mod tests {
     use shogi_core::{Piece, PieceKind, Square};
 
     use super::*;
-    use crate::testing::{Raw, Rng, active, position};
-    use crate::{INPUT_DIM, MAX_ACTIVE, board_index};
+    use crate::backend::scalar;
+    use crate::testing::{Raw, Rng, SIMD_SHAPE, active, position};
+    use crate::{Activations, INPUT_DIM, MAX_ACTIVE, board_index};
+
+    /// The message `run` panics with, or `None` if it returns.
+    fn panic_message(run: impl FnOnce()) -> Option<String> {
+        let payload = panic::catch_unwind(AssertUnwindSafe(run)).err()?;
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|m| (*m).to_owned()));
+        Some(message.unwrap_or_default())
+    }
 
     /// Updating input by input lands where refreshing the new inputs does, over
     /// a long random walk of input sets within [`MAX_ACTIVE`], one view at a
     /// time, with one accumulator refreshed throughout.
     ///
-    /// Sabotage: have a refresh add the bias onto what was there, an update take
-    /// an added column off, or either one write the other view's half, and this
-    /// fails.
+    /// Sabotage: on AVX2, have the refresh add the bias onto what was there, or
+    /// the update take an added column off in its vector body or in the scalar
+    /// tail; or have `refresh` or `update_from` write the other view's half —
+    /// and this fails.
     #[test]
     fn an_update_lands_where_a_refresh_does() {
         let mut rng = Rng::new(0x5EED_0003);
-        let network = Raw::random(&mut rng, 16, 4, 4).load();
+        let (l1, l2, l3) = SIMD_SHAPE;
+        let network = Raw::random(&mut rng, l1, l2, l3).load();
         let mut inputs: [Vec<usize>; 2] = Default::default();
         let mut updated = Accumulator::new(&network);
         let mut refreshed = Accumulator::new(&network);
@@ -158,17 +187,20 @@ mod tests {
                     added.push(input);
                 }
             }
-            updated.update(&network, perspective, &removed, &added);
+            let parent = updated.clone();
+            updated.update_from(&parent, &network, perspective, &removed, &added);
             refreshed.refresh(&network, perspective, set.iter().copied());
             assert_eq!(updated, refreshed);
         }
     }
 
     /// At the bound, where a full set sums to exactly `i16::MAX`, a pawn's move
-    /// updates without overflowing.
+    /// updates without overflowing in the scalar code: the reference, and
+    /// every vector backend's tail. Vector lanes wrap, so the order cannot
+    /// overflow there.
     ///
-    /// Sabotage: add before removing and this fails in debug, on an `i16`
-    /// overflow, and passes in release.
+    /// Sabotage: add before removing in `scalar::update` and this fails in
+    /// debug, on an `i16` overflow, and passes in release.
     #[test]
     fn an_update_at_the_bound_takes_off_before_it_puts_on() {
         let mut raw = Raw::zero(1, 1, 1);
@@ -186,13 +218,14 @@ mod tests {
         let pawn = Piece::new(PieceKind::Pawn, Color::Black);
         let at = |square| board_index(Color::Black, Square::SQ_5I, pawn, square);
         let (from, to) = (at(Square::SQ_7G), at(Square::SQ_7F));
-        accumulator.update(
-            &network,
-            Color::Black,
-            &[from.expect("a pawn")],
-            &[to.expect("a pawn")],
+        let mut out = [0];
+        scalar::update(
+            &mut out,
+            accumulator.half(&network, Color::Black),
+            &[network.ft_column(from.expect("a pawn"))],
+            &[network.ft_column(to.expect("a pawn"))],
         );
-        assert_eq!(accumulator.halves(&network, Color::Black), full);
+        assert_eq!(out, [i16::MAX]);
     }
 
     /// An accumulator read with a network of another width panics rather than
@@ -205,7 +238,7 @@ mod tests {
         let accumulator = Accumulator::new(&Raw::zero(4, 1, 1).load());
         Raw::zero(2, 1, 1)
             .load()
-            .evaluate(&accumulator, Color::Black);
+            .evaluate(&accumulator, Color::Black, &mut Activations::default());
     }
 
     /// An accumulator refreshed with a network of another width panics.
@@ -219,16 +252,31 @@ mod tests {
         accumulator.refresh(&Raw::zero(4, 1, 1).load(), Color::Black, []);
     }
 
-    /// An accumulator updated with a network of another width panics.
+    /// An update panics when the accumulator it writes, or the parent it
+    /// reads, is shaped for another network.
     ///
-    /// Sabotage: have `update` slice its half without checking the width, or
-    /// check only that the accumulator is no narrower than the network, and
-    /// this fails.
+    /// Sabotage: have `update_from` write its own half, or read its parent's,
+    /// without checking the width, or check only that the accumulator is no
+    /// narrower than the network, and this fails. Checking only that it is no
+    /// wider passes here and fails
+    /// `an_accumulator_is_refreshed_only_with_a_network_of_its_width`.
     #[test]
-    #[should_panic(expected = "an accumulator shaped for another network")]
     fn an_accumulator_is_updated_only_with_a_network_of_its_width() {
-        let mut accumulator = Accumulator::new(&Raw::zero(4, 1, 1).load());
-        accumulator.update(&Raw::zero(2, 1, 1).load(), Color::White, &[], &[0]);
+        let narrow = Raw::zero(2, 1, 1).load();
+        let wide = Raw::zero(4, 1, 1).load();
+        for (written, read) in [(&wide, &narrow), (&narrow, &wide)] {
+            let parent = Accumulator::new(read);
+            let mut accumulator = Accumulator::new(written);
+            let message = panic_message(|| {
+                accumulator.update_from(&parent, &narrow, Color::White, &[], &[0]);
+            });
+            assert!(
+                message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("an accumulator shaped for another network")),
+                "{written:?} from {read:?}: {message:?}"
+            );
+        }
     }
 
     /// Every read of a column panics on an input past `INPUT_DIM`, saying so:
@@ -237,10 +285,12 @@ mod tests {
     /// to 0.
     ///
     /// Sabotage: drop the check, check with `<=`, check the column's offset in
-    /// its place, move the check into `refresh` or `update` alone, or have any
-    /// one of the three loops read its columns unchecked, or checked with `<=`
-    /// or by the column's offset, and this fails. Write the check as a
-    /// `debug_assert!` and this passes in debug and fails in release.
+    /// its place, move the check into `refresh` or `update_from` alone, or
+    /// have any one of the three reads of a column — `refresh`'s, and
+    /// `update_from`'s of what it takes off and of what it puts on — go
+    /// unchecked, or checked with `<=` or by the column's offset, and this
+    /// fails. Write the check as a `debug_assert!` and this passes in debug
+    /// and fails in release.
     #[test]
     fn every_read_of_an_input_past_input_dim_panics() {
         type Read<'a> = (&'a str, &'a dyn Fn(&mut Accumulator));
@@ -253,28 +303,49 @@ mod tests {
                     accumulator.refresh(&network, Color::Black, [input]);
                 }),
                 ("an update's removal", &|accumulator| {
-                    accumulator.update(&network, Color::Black, &[input], &[]);
+                    let parent = Accumulator::new(&network);
+                    accumulator.update_from(&parent, &network, Color::Black, &[input], &[]);
                 }),
                 ("an update's addition", &|accumulator| {
-                    accumulator.update(&network, Color::Black, &[], &[input]);
+                    let parent = Accumulator::new(&network);
+                    accumulator.update_from(&parent, &network, Color::Black, &[], &[input]);
                 }),
             ];
             for (read, run) in reads {
                 let mut accumulator = Accumulator::new(&network);
-                let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| run(&mut accumulator)))
-                else {
-                    panic!("{read} of input {input} did not panic");
-                };
-                let message = payload
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| payload.downcast_ref::<&str>().copied())
-                    .unwrap_or("");
+                let message = panic_message(|| run(&mut accumulator))
+                    .unwrap_or_else(|| panic!("{read} of input {input} did not panic"));
                 assert!(
                     message.contains("is past INPUT_DIM"),
                     "{read} of input {input} panicked with {message:?}"
                 );
             }
+        }
+    }
+
+    /// An update of more than [`MAX_CHANGED`] inputs, taken off or put on,
+    /// panics, saying so, rather than dropping the ones past it.
+    ///
+    /// Sabotage: drop the bound on what is taken off, the bound on what is put
+    /// on, or the whole assertion, and this fails.
+    #[test]
+    fn an_update_of_more_than_max_changed_inputs_panics() {
+        let network = Raw::zero(2, 1, 1).load();
+        let parent = Accumulator::new(&network);
+        let over: Vec<usize> = (0..=MAX_CHANGED).collect();
+        for (removed, added) in [(&over[..], &[][..]), (&[][..], &over[..])] {
+            let mut accumulator = Accumulator::new(&network);
+            let message = panic_message(|| {
+                accumulator.update_from(&parent, &network, Color::Black, removed, added);
+            });
+            assert!(
+                message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("more than MAX_CHANGED inputs changed")),
+                "-{} +{}: {message:?}",
+                removed.len(),
+                added.len()
+            );
         }
     }
 

@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use rinsai_nnue::testing::Raw;
+use rinsai_nnue::testing::{Raw, Rng, SIMD_SHAPE};
 
 fn engine() -> Command {
     Command::new(env!("CARGO_BIN_EXE_rinsai"))
@@ -52,6 +52,9 @@ fn version_is_reported_and_exits_cleanly() {
 /// report its verdict in the exit status — what a CI job or a bisect script
 /// reads. **The plumbing, not the counts**: those have their own test beside
 /// the table they are frozen in.
+///
+/// Sabotage: accept a second depth, a second `--eval-file`, or an
+/// `--eval-file` with no path, and this fails.
 #[test]
 fn bench_runs_from_the_command_line_and_reports_its_verdict() {
     let output = engine().arg("bench").output().expect("the engine runs");
@@ -69,16 +72,72 @@ fn bench_runs_from_the_command_line_and_reports_its_verdict() {
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("no frozen counts"), "{stdout}");
 
-    // …and a depth that is not a number is refused rather than guessed at.
+    // A network file that cannot be read fails the bench rather than falling
+    // back to material.
     let output = engine()
-        .args(["bench", "deep"])
+        .args(["bench", "1", "--eval-file", "/nonexistent/rinsai.nnue"])
         .output()
         .expect("the engine runs");
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("is not a depth"),
+        String::from_utf8_lossy(&output.stderr).contains("/nonexistent/rinsai.nnue"),
         "{:?}",
         String::from_utf8_lossy(&output.stderr)
+    );
+
+    // …and a depth that is not a number is refused rather than guessed at, as
+    // is a second depth or a second network, or `--eval-file` with no path.
+    for (args, refusal) in [
+        (&["bench", "deep"][..], "is not a depth"),
+        (&["bench", "3", "5"][..], "more than one depth"),
+        (
+            &["bench", "--eval-file", "a.nnue", "--eval-file", "b.nnue"][..],
+            "more than one --eval-file",
+        ),
+        (&["bench", "--eval-file"][..], "--eval-file needs a path"),
+    ] {
+        let output = engine().args(args).output().expect("the engine runs");
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(refusal), "{args:?}: {stderr:?}");
+    }
+}
+
+/// `bench --eval-file` counts a network's nodes rather than material's, and
+/// at the depth the material counts are frozen at it does not check its own
+/// against them. Both runs take the default depth, which the material run's
+/// "counts match" shows is that depth.
+///
+/// Sabotage: have `bench::run` measure by material with a network given, or
+/// check a network's counts against the material ones, and this fails.
+#[test]
+fn bench_searches_with_the_eval_file_network() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("usi-process-bench.nnue");
+    let (l1, l2, l3) = SIMD_SHAPE;
+    let network = Raw::random(&mut Rng::new(1), l1, l2, l3);
+    std::fs::write(&path, network.encode()).expect("the scratch directory is writable");
+    let bench = |command: &mut Command| {
+        let output = command.output().expect("the engine runs");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}{stderr}");
+        stdout
+    };
+    let total = |stdout: &str| {
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("total "))
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("no total in {stdout}"))
+    };
+    let material = bench(engine().arg("bench"));
+    assert!(material.contains("counts match"), "{material}");
+    let searched = bench(engine().args(["bench", "--eval-file"]).arg(&path));
+    assert_ne!(
+        total(&searched),
+        total(&material),
+        "the network's bench counted material's nodes"
     );
 }
 

@@ -32,6 +32,7 @@ use std::fmt;
 use shogi_core::Color;
 
 use crate::accumulator::Accumulator;
+use crate::backend::{Backend, Layers};
 use crate::features::{INPUT_DIM, MAX_ACTIVE};
 
 pub(crate) const MAGIC: [u8; 8] = *b"RINSAINN";
@@ -39,15 +40,14 @@ pub(crate) const VERSION: u32 = 1;
 pub(crate) const HALFKP: u32 = 1;
 const HEADER_BYTES: usize = MAGIC.len() + 6 * 4 + 2 * 4;
 
-const ACTIVATION_MAX: u8 = 127;
-const WEIGHT_SHIFT: u32 = 6;
+pub(crate) const ACTIVATION_MAX: u8 = 127;
+pub(crate) const WEIGHT_SHIFT: u32 = 6;
 
 /// The widest accumulator half a file may declare. It keeps a file's length in
-/// `u32`, and with [`MAX_HIDDEN`] it sizes the forward pass's buffers, which
-/// live on the stack.
-const MAX_L1: usize = 2048;
+/// `u32`, and with [`MAX_HIDDEN`] it sizes [`Activations`].
+pub(crate) const MAX_L1: usize = 2048;
 /// The most outputs either hidden layer may declare.
-const MAX_HIDDEN: usize = 128;
+pub(crate) const MAX_HIDDEN: usize = 128;
 
 /// The length of a file whose layers are `l1`, `l2` and `l3` wide.
 const fn file_bytes(l1: usize, l2: usize, l3: usize) -> usize {
@@ -60,6 +60,31 @@ const fn file_bytes(l1: usize, l2: usize, l3: usize) -> usize {
 
 /// The longest file [`load_network`] accepts.
 pub const MAX_FILE_BYTES: usize = file_bytes(MAX_L1, MAX_HIDDEN, MAX_HIDDEN);
+
+/// The forward pass's working memory, sized for the widest network the loader
+/// accepts, so that an evaluation neither allocates nor zeroes.
+pub struct Activations {
+    /// The clipped side to move's half, then the other side's.
+    pub(crate) input: Box<[u8]>,
+    pub(crate) first: Box<[u8]>,
+    pub(crate) second: Box<[u8]>,
+}
+
+impl Default for Activations {
+    fn default() -> Self {
+        Self {
+            input: vec![0; 2 * MAX_L1].into(),
+            first: vec![0; MAX_HIDDEN].into(),
+            second: vec![0; MAX_HIDDEN].into(),
+        }
+    }
+}
+
+impl fmt::Debug for Activations {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Activations").finish_non_exhaustive()
+    }
+}
 
 /// A network [`load_network`] accepted, and so one whose every sum stays in
 /// range on a position within one shogi set.
@@ -76,6 +101,7 @@ pub struct Network {
     h2_weights: Box<[i8]>,
     out_bias: i32,
     out_weights: Box<[i8]>,
+    backend: Backend,
 }
 
 impl fmt::Debug for Network {
@@ -98,6 +124,10 @@ impl Network {
         &self.ft_bias
     }
 
+    pub(crate) fn backend(&self) -> Backend {
+        self.backend
+    }
+
     /// `feature`'s column of the feature transformer.
     ///
     /// ⚠️ Checked against [`INPUT_DIM`] in every build, before the multiply,
@@ -108,25 +138,31 @@ impl Network {
     }
 
     /// The evaluation in centipawns for `side_to_move`, from both halves of
-    /// `accumulator`.
+    /// `accumulator`, worked in `activations`.
     ///
     /// ⚠️ Not clamped: a caller with score bands keeps it out of them itself.
-    pub fn evaluate(&self, accumulator: &Accumulator, side_to_move: Color) -> i32 {
+    pub fn evaluate(
+        &self,
+        accumulator: &Accumulator,
+        side_to_move: Color,
+        activations: &mut Activations,
+    ) -> i32 {
         let (ours, theirs) = accumulator.halves(self, side_to_move);
-        let mut input = [0; 2 * MAX_L1];
-        let input = &mut input[..2 * self.l1];
-        let (front, back) = input.split_at_mut(self.l1);
-        clip(front, ours);
-        clip(back, theirs);
+        let raw = self
+            .backend
+            .forward(&self.layers(), ours, theirs, activations);
+        to_centipawns(raw, self.scale)
+    }
 
-        let mut first = [0; MAX_HIDDEN];
-        let first = &mut first[..self.l2];
-        layer(first, &self.h1_bias, &self.h1_weights, input);
-        let mut second = [0; MAX_HIDDEN];
-        let second = &mut second[..self.l3];
-        layer(second, &self.h2_bias, &self.h2_weights, first);
-
-        to_centipawns(self.out_bias + dot(&self.out_weights, second), self.scale)
+    fn layers(&self) -> Layers<'_> {
+        Layers {
+            h1_bias: &self.h1_bias,
+            h1_weights: &self.h1_weights,
+            h2_bias: &self.h2_bias,
+            h2_weights: &self.h2_weights,
+            out_bias: self.out_bias,
+            out_weights: &self.out_weights,
+        }
     }
 
     fn check_bounds(&self) -> Result<(), LoadError> {
@@ -174,29 +210,6 @@ impl Network {
 fn reach(bias: i32, row: &[i8]) -> i64 {
     let weights: i64 = row.iter().map(|&weight| i64::from(weight).abs()).sum();
     i64::from(bias).abs() + weights * i64::from(ACTIVATION_MAX)
-}
-
-fn clip(out: &mut [u8], values: &[i16]) {
-    for (out, &value) in out.iter_mut().zip(values) {
-        *out = value.clamp(0, i16::from(ACTIVATION_MAX)) as u8;
-    }
-}
-
-/// A hidden layer: each output is its bias plus its row against `input`,
-/// shifted back and clipped.
-fn layer(out: &mut [u8], bias: &[i32], weights: &[i8], input: &[u8]) {
-    let rows = weights.chunks_exact(input.len());
-    for ((out, &bias), row) in out.iter_mut().zip(bias).zip(rows) {
-        let sum = bias + dot(row, input);
-        *out = (sum >> WEIGHT_SHIFT).clamp(0, i32::from(ACTIVATION_MAX)) as u8;
-    }
-}
-
-fn dot(row: &[i8], input: &[u8]) -> i32 {
-    row.iter()
-        .zip(input)
-        .map(|(&weight, &x)| i32::from(weight) * i32::from(x))
-        .sum()
 }
 
 /// `raw` output units in centipawns.
@@ -259,6 +272,7 @@ pub fn load_network(bytes: &[u8]) -> Result<Network, LoadError> {
         h2_weights: input.i8s(l3 * l2)?,
         out_bias: input.i32()?,
         out_weights: input.i8s(l3)?,
+        backend: Backend::detect(),
     };
     network.check_bounds()?;
     Ok(network)
@@ -401,6 +415,7 @@ mod tests {
     use shogi_core::{Piece, PieceKind, Square};
 
     use super::*;
+    use crate::backend::scalar::{clip, layer};
     use crate::board_index;
     use crate::testing::{MATSURI, MAX_MOVES, Raw, Rng, evaluate, mirror, position};
 
@@ -752,8 +767,7 @@ mod tests {
     /// The network is built here rather than read, with no feature transformer
     /// columns, since no input is active.
     ///
-    /// Sabotage: shorten the buffer of the accumulator's clipped halves, or of
-    /// either hidden layer's outputs, by one, and this fails.
+    /// Sabotage: shorten any of [`Activations`]' buffers by one and this fails.
     #[test]
     fn the_forward_pass_holds_the_widest_network() {
         let network = Network {
@@ -769,12 +783,17 @@ mod tests {
             h2_weights: vec![0; MAX_HIDDEN * MAX_HIDDEN].into(),
             out_bias: 0,
             out_weights: vec![0; MAX_HIDDEN].into(),
+            backend: Backend::detect(),
         };
         let mut accumulator = Accumulator::new(&network);
         for perspective in Color::all() {
             accumulator.refresh(&network, perspective, []);
         }
-        assert_eq!(network.evaluate(&accumulator, Color::Black), 0);
+        let mut activations = Activations::default();
+        assert_eq!(
+            network.evaluate(&accumulator, Color::Black, &mut activations),
+            0
+        );
     }
 
     /// A position and its mirror — turned through 180°, with colours, hands and
@@ -815,8 +834,10 @@ mod tests {
     /// side's: it weighs the front half twice as heavily as the back, and only
     /// one input, Black's view of a black pawn, has a nonzero column.
     ///
-    /// Sabotage: swap the halves, or read the side to move's twice, and this
-    /// fails; the mirror test passes the swap.
+    /// Sabotage: swap the halves, or read the side to move's twice, in
+    /// `Accumulator::halves` or in `avx2.rs`'s `forward`, and this fails; the
+    /// mirror test passes either swap. Either mutation in `scalar.rs`'s
+    /// `forward` passes here on an AVX2 machine and fails the parity test.
     #[test]
     fn the_side_to_move_is_read_first() {
         let pawn = board_index(
@@ -848,10 +869,12 @@ mod tests {
     /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
-    /// Sabotage: read the hidden layers' rows as columns, lower the hidden
-    /// layers' ceiling by one, shift by 5 or by 7, round the hidden layers'
-    /// shift to nearest, drop the output bias, or round the output down, and
-    /// this fails.
+    /// Sabotage: lower the hidden layers' ceiling by one, shift by 5 or by 7,
+    /// or round the hidden layers' shift to nearest, in `scalar::activate`;
+    /// round the output down; or on AVX2, read the hidden layers' rows as
+    /// columns or drop the output bias in `avx2.rs` — and this fails. Those
+    /// two in `scalar.rs` pass this test on an AVX2 machine and fail the
+    /// parity test.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);
@@ -904,8 +927,9 @@ mod tests {
     /// The output reads every output of a second hidden layer wider than the
     /// first.
     ///
-    /// Sabotage: size the second hidden layer's buffer by the first's width
-    /// and this fails.
+    /// Sabotage: on AVX2, size the second hidden layer's activations by the
+    /// first's width in `avx2.rs` and this fails. The same in `scalar.rs`
+    /// passes here on an AVX2 machine and fails the parity test.
     #[test]
     fn the_output_reads_all_of_a_wider_second_layer() {
         let mut raw = Raw::zero(1, 1, 2);
