@@ -1,15 +1,18 @@
+import re
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from rinsai_train.records import RECORD_BYTES, Records, decode, read_shard
+from rinsai_train.records import KING, RECORD_BYTES, Records, decode, read_shard
 from tests.support import cargo_run, dump, parse_sfen, stored_score, usi_move
 
+STARTPOS = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
 MATSURI = "l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1"
+BISHOP, ROOK, WHITE = 6, 7, 16
 
-# `record.rs`'s golden records: startpos with 7g7f, cp 37, a win; and the
-# matsuri position with N*3b, cp -123, a loss.
+# `record.rs`'s golden records.
 # fmt: off
 STARTPOS_RECORD = bytes([
     0x25, 0x00, 0x3d, 0x1e, 0xa4, 0xe8, 0xf1, 0xa2, 0x45, 0x8b, 0x16, 0x2d, 0x7a, 0xbc,
@@ -101,9 +104,7 @@ def test_the_golden_records_decode_to_their_fields():
     Sabotage: reading piece codes most significant bit first turned this red;
     so did stacking the hands White first."""
     startpos = decode(one(STARTPOS_RECORD))
-    board, hands, side = parse_sfen(
-        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
-    )
+    board, hands, side = parse_sfen(STARTPOS)
     np.testing.assert_array_equal(startpos.board[0], board)
     np.testing.assert_array_equal(startpos.hands[0], hands)
     assert (startpos.side_to_move[0], startpos.score[0], startpos.result[0]) == (side, 37, 2)
@@ -140,6 +141,17 @@ def gold_owner_bits_swapped() -> bytes:
     return flip(MATSURI_RECORD, gold, gold + 1)
 
 
+def as_rooks(record: bytes, sfen: str, which: Callable[[int], bool]) -> bytes:
+    """`record`, the position `sfen`'s, with each piece whose code `which`
+    picks made a rook of its colour."""
+    board, _, _ = parse_sfen(sfen)
+    for i, code in enumerate(board[board != 0].tolist()):
+        if which(code):
+            change = code ^ (ROOK | code & WHITE)
+            record = flip(record, *(piece_bit(i) + b for b in range(5) if change >> b & 1))
+    return record
+
+
 TO_7F = 60 << 7
 REFUSED = [
     ("result code 3", flip(STARTPOS_RECORD, 1)),
@@ -147,7 +159,12 @@ REFUSED = [
     ("piece code", flip(STARTPOS_RECORD, piece_bit(0), piece_bit(0) + 2, piece_bit(0) + 3)),
     ("census", flip(STARTPOS_RECORD, piece_bit(0), piece_bit(0) + 1, piece_bit(0) + 2)),
     ("census", flip(STARTPOS_RECORD, piece_bit(0) + 1, piece_bit(0) + 3)),
-    ("more than 40", flip(STARTPOS_RECORD, 5 + 3)),
+    # Every piece but the kings a rook: the pawns' owner bits, read before the
+    # counts, would run past the stream.
+    ("census", as_rooks(STARTPOS_RECORD, STARTPOS, lambda code: code & 15 != KING)),
+    # Rooks over their count behind gold owner bits out of order.
+    ("census", as_rooks(gold_owner_bits_swapped(), MATSURI, lambda code: code == BISHOP | WHITE)),
+    ("pieces on the board", flip(STARTPOS_RECORD, 5 + 3)),
     ("owner bits", gold_owner_bits_swapped()),
     ("non-zero bits", flip(STARTPOS_RECORD, 287)),
     *[("score", with_score(STARTPOS_RECORD, v)) for v in (32000, -32000, 32767, -32768)],
@@ -165,20 +182,23 @@ REFUSED = [
 ]
 
 
-@pytest.mark.parametrize(("reason", "record"), REFUSED)
+@pytest.mark.parametrize(("reason", "record"), REFUSED, ids=[reason for reason, _ in REFUSED])
 def test_a_record_rust_refuses_is_refused(reason: str, record: bytes, tmp_path: Path):
-    """Each corruption `record.rs`'s refusal tests make, refused here for the
-    same reason and by `dump` too, behind a valid record so the refusal
-    names the second.
+    """Corrupt records, each refused for the same reason here and by `dump`,
+    behind a valid record so the refusal names the second.
 
     Sabotage: dropping the owner-order check turned its owner-bits case red;
     taking the score's absolute value in int16, its -32768 case; dropping the
-    more-than-40 check, its more-than-40 case."""
+    more-than-40 check, its pieces-on-the-board case; checking each kind's
+    count in `record.rs`'s `decode` just before reading that kind's owner
+    bits, its two rook cases."""
     with pytest.raises(ValueError, match=f"record 1: .*{reason}"):
         decode(np.vstack([one(STARTPOS_RECORD), one(record)]))
     shard = tmp_path / "refused.bin"
-    shard.write_bytes(record)
-    assert cargo_run("rinsai-selfplay", ["dump", str(shard)], check=False).returncode == 1
+    shard.write_bytes(STARTPOS_RECORD + record)
+    done = cargo_run("rinsai-selfplay", ["dump", str(shard)], check=False)
+    assert done.returncode == 1, done.stderr
+    assert re.search(f"record 1: .*{reason}", done.stderr), done.stderr
 
 
 def test_a_shard_of_no_whole_number_of_records_is_refused(tmp_path: Path):

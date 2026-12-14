@@ -57,9 +57,9 @@ def hand_index(perspective: int, king, owner, kind, ordinal):
 
 
 def halfkp(records: Records, perspective: int) -> np.ndarray:
-    """Every record's active inputs in `perspective`'s view, int32 (n, 38):
-    a record holds one full set, so exactly `MAX_ACTIVE` are active, in no
-    particular order."""
+    """Every record's active inputs in `perspective`'s view, int32
+    (n, MAX_ACTIVE), in no particular order: a record holds one full set, so
+    exactly that many are active."""
     board = records.board
     n = len(board)
     own_king = (board & 15 == KING) & (board >> 4 == perspective)
@@ -73,8 +73,8 @@ def halfkp(records: Records, perspective: int) -> np.ndarray:
     in_hand = hand_index(perspective, king[:, :, None], owner, _SLOT_KIND, _SLOT_ORDINAL)
     in_hand_active = _SLOT_ORDINAL <= records.hands[:, :, _SLOT_KIND]
 
-    candidates = np.concatenate([on_board, in_hand.reshape(n, -1)], axis=1)
-    active = np.concatenate([on_board_active, in_hand_active.reshape(n, -1)], axis=1)
+    candidates = np.concatenate([on_board, in_hand.reshape(n, 2 * HAND_SLOTS)], axis=1)
+    active = np.concatenate([on_board_active, in_hand_active.reshape(n, 2 * HAND_SLOTS)], axis=1)
     if (active.sum(axis=1) != MAX_ACTIVE).any():
         raise ValueError("a record that is not one full set")
     return candidates[active].reshape(n, MAX_ACTIVE).astype(np.int32)

@@ -8,7 +8,8 @@
 //! | 2–3 | best move, `u16` little-endian |
 //! | 4–39 | a 288-bit stream; bit `k` is `(byte[4 + k / 8] >> (k % 8)) & 1` |
 //!
-//! The stream, in order:
+//! The stream, in order, each field of several bits least significant bit
+//! first:
 //!
 //! * bit 0: side to move, 1 for White;
 //! * bits 1–2: the game's result for the side to move — 0 loss, 1 draw,
@@ -271,13 +272,15 @@ pub fn decode(bytes: &[u8; RECORD_BYTES]) -> Result<Record, DecodeError> {
         let piece = piece_of(code).ok_or(DecodeError::KindCode(code))?;
         position.piece_set(square, Some(piece));
     }
-    let on_board = board_census(&position).map_err(DecodeError::Census)?;
-    for (index, &(kind, total)) in SET.iter().enumerate() {
-        let missing = total
-            .checked_sub(on_board[index])
+    let mut missing = board_census(&position).map_err(DecodeError::Census)?;
+    for (count, &(kind, total)) in missing.iter_mut().zip(&SET) {
+        *count = total
+            .checked_sub(*count)
             .ok_or_else(|| DecodeError::Census(format!("too many {kind:?} on the board")))?;
+    }
+    for (&(kind, _), &count) in SET.iter().zip(&missing) {
         let mut seen_white = false;
-        for _ in 0..missing {
+        for _ in 0..count {
             let color = if r.take(1) == 1 {
                 seen_white = true;
                 Color::White
@@ -495,7 +498,8 @@ struct Reader {
 }
 
 impl Reader {
-    /// The caller keeps the read inside the stream, which `N <= 40` does.
+    /// The caller keeps the read inside the stream, which `N <= 40` does once
+    /// every count is checked.
     fn take(&mut self, bits: usize) -> u32 {
         let mut value = 0;
         for i in 0..bits {
@@ -877,6 +881,32 @@ mod tests {
         flip(&mut record, piece_bit(0) + 1);
         flip(&mut record, piece_bit(0) + 2);
         assert!(matches!(decode(&record), Err(DecodeError::Census(_))));
+    }
+
+    /// Catches an owner bit read before every count is checked: with every
+    /// piece of startpos but the kings a rook of its colour, the pawns' owner
+    /// bits would run past the stream.
+    ///
+    /// Sabotage: checking each kind's count just before reading that kind's
+    /// owner bits turned this red, with a panic.
+    #[test]
+    fn a_surplus_is_refused_before_any_owner_bit_is_read() {
+        let position = PartialPosition::startpos();
+        let mut record = startpos_record();
+        let pieces = Square::all().filter_map(|s| position.piece_at(s));
+        for (i, piece) in pieces.enumerate() {
+            if piece.piece_kind() != PieceKind::King {
+                let rook = Piece::new(PieceKind::Rook, piece.color());
+                let change = piece_code(piece) ^ piece_code(rook);
+                for b in (0..5).filter(|&b| change >> b & 1 == 1) {
+                    flip(&mut record, piece_bit(i) + b);
+                }
+            }
+        }
+        assert_eq!(
+            decode(&record).map(|_| ()),
+            Err(DecodeError::Census("too many Rook on the board".to_owned()))
+        );
     }
 
     #[test]

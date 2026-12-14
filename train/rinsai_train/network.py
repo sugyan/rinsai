@@ -38,8 +38,11 @@ class Network:
     """int8 (l3,)"""
 
     def to_bytes(self) -> bytes:
-        """The file. Refuses an array of another type or shape rather than
-        converting it, which would wrap a value out of range."""
+        """The file. Refuses an array of another type or shape, or an output
+        bias that is not an integer, rather than converting it, which would
+        wrap or truncate a value silently."""
+        if not isinstance(self.out_bias, int | np.integer):
+            raise TypeError(f"output bias {self.out_bias!r} is not an integer")
         l1, l2, l3 = len(self.ft_bias), len(self.h1_bias), len(self.h2_bias)
         blocks = [
             (self.ft_bias, np.int16, (l1,)),
@@ -83,8 +86,7 @@ def forward(
     """Evaluates positions from their active inputs in Black's view and in
     White's, (n, k) each, for the side to move (0 Black, 1 White).
 
-    ⚠️ Agrees with the engine on a network its loader accepts. Past the
-    loader's bounds the engine's `i32` sums wrap where these do not."""
+    Agrees with the engine on a network its loader accepts."""
     accumulator = np.stack(
         [
             network.ft_bias.astype(np.int32) + network.ft_weights[view].sum(axis=1, dtype=np.int32)
@@ -93,7 +95,7 @@ def forward(
         axis=1,
     )
     if ((accumulator < -(2**15)) | (accumulator >= 2**15)).any():
-        raise ValueError("an accumulator past i16, where the engine's would wrap")
+        raise ValueError("an accumulator outside i16")
     white_to_move = np.asarray(side_to_move).astype(bool)[:, None]
     ours = np.where(white_to_move, accumulator[:, 1], accumulator[:, 0])
     theirs = np.where(white_to_move, accumulator[:, 0], accumulator[:, 1])

@@ -38,7 +38,7 @@ def cargo_run(
 
 
 def dump(shard: Path) -> list[list[str]]:
-    """`rinsai-selfplay dump`'s six fields per record."""
+    """`rinsai-selfplay dump`'s lines, split into their fields."""
     out = cargo_run("rinsai-selfplay", ["dump", str(shard)]).stdout
     return [line.split("\t") for line in out.splitlines()]
 
@@ -117,10 +117,9 @@ def usi_move(code: int) -> str:
 
 
 def random_network(seed: int, l1: int, l2: int, l3: int):
-    """A network whose every block is random, far inside the engine's loading
-    bounds, with activations spread across each clip and its output bias set
-    against its weights at the middle of the clip, so outputs take both
-    signs."""
+    """A network far inside the engine's loading bounds, with activations
+    spread across each clip and its output bias set against its weights at the
+    middle of the clip, so outputs take both signs."""
     from rinsai_train.features import INPUT_DIM
     from rinsai_train.network import ACTIVATION_MAX, Network
 

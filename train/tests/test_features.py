@@ -8,7 +8,7 @@ from rinsai_train.features import (
     halfkp,
     hand_index,
 )
-from rinsai_train.records import SET
+from rinsai_train.records import RECORD_BYTES, SET, decode
 from tests.support import square
 
 BLACK, WHITE = 0, 1
@@ -85,3 +85,12 @@ def test_the_inputs_number_every_piece_placement_exactly_once():
         assert len(hits) == INPUT_DIM and (hits == 1).all(), f"view {perspective}"
     assert board_index(BLACK, 0, 8, 1) == -1, "a king is no input"
     assert hand_index(BLACK, 0, BLACK, 0, 19) == -1 and hand_index(BLACK, 0, BLACK, 6, 0) == -1
+
+
+def test_an_empty_batch_has_no_inputs():
+    """Catches a crash on zero records, which an empty shard decodes to.
+
+    Sabotage: giving either hand reshape `-1` for its width turned this red."""
+    records = decode(np.zeros((0, RECORD_BYTES), dtype=np.uint8))
+    for perspective in (BLACK, WHITE):
+        assert halfkp(records, perspective).shape == (0, MAX_ACTIVE)

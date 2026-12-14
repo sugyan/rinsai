@@ -67,7 +67,7 @@ class Records:
 
 
 def read_shard(path: str | os.PathLike) -> np.ndarray:
-    """The records of the shard at `path`, memory-mapped, as uint8 (n, 40)."""
+    """The records of the shard at `path`, as uint8 (n, RECORD_BYTES)."""
     size = os.path.getsize(path)
     if size % RECORD_BYTES:
         raise ValueError(f"{path}: {size} bytes is not a whole number of records")
@@ -77,7 +77,7 @@ def read_shard(path: str | os.PathLike) -> np.ndarray:
 
 
 def decode(raw: np.ndarray) -> Records:
-    """Decodes uint8 (n, 40) records.
+    """Decodes uint8 (n, RECORD_BYTES) records.
 
     Raises `ValueError` naming the first record the format refuses, short of
     an illegal move or a wrong flag, which need a position to check.
