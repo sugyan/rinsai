@@ -64,8 +64,7 @@ fn run(network: &Network) -> Result<(), String> {
     out.flush().map_err(|e| e.to_string())
 }
 
-/// `perspective`'s active inputs, ascending, refused past [`MAX_ACTIVE`],
-/// where the network's bound no longer keeps the accumulator in range.
+/// `perspective`'s active inputs, ascending, refused past [`MAX_ACTIVE`].
 fn inputs(position: &PartialPosition, perspective: Color) -> Result<Vec<usize>, String> {
     let king = position
         .king_position(perspective)

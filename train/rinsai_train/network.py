@@ -84,13 +84,17 @@ def forward(
     network: Network, black: np.ndarray, white: np.ndarray, side_to_move: np.ndarray
 ) -> Forward:
     """Evaluates positions from their active inputs in Black's view and in
-    White's, (n, k) each, for the side to move (0 Black, 1 White).
+    White's, (n, k) each, for the side to move (0 Black, 1 White). Refuses an
+    input outside `0..INPUT_DIM`.
 
     Agrees with the engine on a network its loader accepts."""
+    views = (np.asarray(black), np.asarray(white))
+    if any(((view < 0) | (view >= INPUT_DIM)).any() for view in views):
+        raise ValueError(f"an input outside 0..{INPUT_DIM}")
     accumulator = np.stack(
         [
             network.ft_bias.astype(np.int32) + network.ft_weights[view].sum(axis=1, dtype=np.int32)
-            for view in (black, white)
+            for view in views
         ],
         axis=1,
     )

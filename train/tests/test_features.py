@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from rinsai_train.features import (
     INPUT_DIM,
@@ -94,3 +95,25 @@ def test_an_empty_batch_has_no_inputs():
     records = decode(np.zeros((0, RECORD_BYTES), dtype=np.uint8))
     for perspective in (BLACK, WHITE):
         assert halfkp(records, perspective).shape == (0, MAX_ACTIVE)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8, np.uint16, np.int16])
+def test_a_narrow_king_numbers_as_a_wide_one(dtype: type):
+    """Catches a king square held in a narrow integer type numbering as another
+    input, or raising, in either function and either view.
+
+    Sabotage: dropping the widening in either function turned every case red,
+    as did widening in one view alone, each view of each function."""
+    kings = np.arange(SQUARES)
+    narrow = kings.astype(dtype)
+    for perspective in (BLACK, WHITE):
+        np.testing.assert_array_equal(
+            board_index(perspective, narrow, PAWN, 10),
+            board_index(perspective, kings, PAWN, 10),
+            err_msg=f"board, view {perspective}",
+        )
+        np.testing.assert_array_equal(
+            hand_index(perspective, narrow, BLACK, 0, 1),
+            hand_index(perspective, kings, BLACK, 0, 1),
+            err_msg=f"hand, view {perspective}",
+        )

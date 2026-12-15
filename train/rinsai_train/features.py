@@ -17,7 +17,6 @@ INPUT_DIM = SQUARES * PIECE_INPUTS
 MAX_ACTIVE = HAND_SLOTS
 
 # Each kind code's board kind, or -1 for a king and for the codes no kind has.
-# The four promoted minor pieces move as a gold does and share its inputs.
 _BOARD_KIND = np.array([-1, 0, 1, 2, 3, 4, 5, 7, -1, 4, 4, 4, 4, 6, 8, -1])
 
 # One owner's hand slots: each hand kind's ordinals from 1, pawn to rook.
@@ -36,6 +35,7 @@ def board_index(perspective: int, king, code, square):
     """The input of the piece with `code` on `square`, in the view of
     `perspective` (0 Black, 1 White), whose king stands on `king`; -1 for a
     king. Broadcasts over arrays."""
+    king = np.asarray(king, dtype=np.int64)
     kind = np.asarray(code) & 15
     side = (np.asarray(code) >> 4) != perspective
     within = (side * BOARD_KINDS + _BOARD_KIND[kind]) * SQUARES + _relative(perspective, square)
@@ -48,6 +48,7 @@ def hand_index(perspective: int, king, owner, kind, ordinal):
     `kind` (pawn 0 to rook 6) in `owner`'s hand, in the view of
     `perspective`, whose king stands on `king`; -1 past what a set holds.
     Broadcasts over arrays."""
+    king = np.asarray(king, dtype=np.int64)
     kind = np.asarray(kind)
     ordinal = np.asarray(ordinal)
     side = np.asarray(owner) != perspective

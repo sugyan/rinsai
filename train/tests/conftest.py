@@ -11,7 +11,9 @@ def small_shard(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The shard `rinsai-selfplay`'s `small-dataset` example writes."""
     out = tmp_path_factory.mktemp("small-dataset")
     cargo_run("rinsai-selfplay", ["--out", str(out)], example="small-dataset")
-    return out / "shard-000000.bin"
+    shard = out / "shard-000000.bin"
+    assert shard.stat().st_size > 0, "the small-dataset shard holds no records"
+    return shard
 
 
 @pytest.fixture(scope="session")
@@ -25,6 +27,7 @@ def small_records(small_shard: Path) -> Records:
 
 
 SHAPES = {"distinct widths": (40, 24, 16), "256x2-32-32": (256, 32, 32)}
+assert len(set(SHAPES["distinct widths"])) == 3
 
 
 @pytest.fixture(scope="session", params=list(SHAPES))

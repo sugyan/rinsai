@@ -6,6 +6,7 @@ refuses.
 """
 
 import os
+import stat
 from dataclasses import dataclass
 
 import numpy as np
@@ -67,8 +68,12 @@ class Records:
 
 
 def read_shard(path: str | os.PathLike) -> np.ndarray:
-    """The records of the shard at `path`, as uint8 (n, RECORD_BYTES)."""
-    size = os.path.getsize(path)
+    """The records of the shard at `path`, a regular file, as uint8
+    (n, RECORD_BYTES)."""
+    status = os.stat(path)
+    if not stat.S_ISREG(status.st_mode):
+        raise ValueError(f"{path}: not a regular file")
+    size = status.st_size
     if size % RECORD_BYTES:
         raise ValueError(f"{path}: {size} bytes is not a whole number of records")
     if size == 0:
@@ -77,12 +82,15 @@ def read_shard(path: str | os.PathLike) -> np.ndarray:
 
 
 def decode(raw: np.ndarray) -> Records:
-    """Decodes uint8 (n, RECORD_BYTES) records.
+    """Decodes uint8 (n, RECORD_BYTES) records; refuses another type rather
+    than converting it.
 
     Raises `ValueError` naming the first record the format refuses, short of
     an illegal move or a wrong flag, which need a position to check.
     """
-    raw = np.asarray(raw, dtype=np.uint8)
+    raw = np.asarray(raw)
+    if raw.dtype != np.uint8:
+        raise TypeError(f"records are uint8, not {raw.dtype}")
     if raw.ndim != 2 or raw.shape[1] != RECORD_BYTES:
         raise ValueError(f"records are (n, {RECORD_BYTES}), not {raw.shape}")
     n = len(raw)

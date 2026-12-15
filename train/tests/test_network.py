@@ -3,7 +3,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from rinsai_train.features import halfkp
+from rinsai_train.features import INPUT_DIM, halfkp
 from rinsai_train.network import ACTIVATION_MAX, forward
 from tests.support import random_network
 
@@ -11,8 +11,7 @@ from tests.support import random_network
 def test_a_network_written_here_evaluates_alike_in_the_engine(small_records, evaluated):
     """Every position of the small shard, through a random network
     `rinsai_train.network` wrote, against `Network::evaluate` reading the same
-    file: exact integers, at a shape whose three widths differ and at
-    256x2-32-32.
+    file: exact integers, at each shape of `SHAPES`.
 
     ⚠️ The network is what makes this able to fail, so what it reaches is
     asserted: every layer has activations strictly inside its clip, and some
@@ -50,3 +49,17 @@ def test_to_bytes_refuses_rather_than_converts():
         replace(network, h1_weights=network.h1_weights.astype(np.int16)).to_bytes()
     with pytest.raises(TypeError, match="output bias"):
         replace(network, out_bias=0.5).to_bytes()
+
+
+def test_forward_refuses_an_input_the_engine_has_no_column_for():
+    """Catches an input outside `0..INPUT_DIM`, in either view, let through:
+    numpy reads -1, the features module's "no input", as the last input.
+
+    Sabotage: dropping either bound turned this red; so did checking one view
+    alone, either one."""
+    network = random_network(1, 8, 4, 4)
+    good = np.array([[0]])
+    for bad in (np.array([[-1]]), np.array([[INPUT_DIM]])):
+        for black, white in ((bad, good), (good, bad)):
+            with pytest.raises(ValueError, match="outside"):
+                forward(network, black, white, np.array([0]))

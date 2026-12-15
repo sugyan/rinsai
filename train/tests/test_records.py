@@ -1,3 +1,4 @@
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -5,12 +6,20 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from rinsai_train.records import KING, RECORD_BYTES, Records, decode, read_shard
+from rinsai_train.records import (
+    KING,
+    RECORD_BYTES,
+    SET,
+    STREAM_BITS,
+    Records,
+    decode,
+    read_shard,
+)
 from tests.support import cargo_run, dump, parse_sfen, stored_score, usi_move
 
 STARTPOS = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
 MATSURI = "l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1"
-BISHOP, ROOK, WHITE = 6, 7, 16
+PAWN, GOLD, BISHOP, ROOK, WHITE = 1, 5, 6, 7, 16
 
 # `record.rs`'s golden records.
 # fmt: off
@@ -141,15 +150,49 @@ def gold_owner_bits_swapped() -> bytes:
     return flip(MATSURI_RECORD, gold, gold + 1)
 
 
-def as_rooks(record: bytes, sfen: str, which: Callable[[int], bool]) -> bytes:
+def recode(
+    record: bytes, sfen: str, which: Callable[[int], bool], new: Callable[[int], int]
+) -> bytes:
     """`record`, the position `sfen`'s, with each piece whose code `which`
-    picks made a rook of its colour."""
+    picks given the code `new` makes of it."""
     board, _, _ = parse_sfen(sfen)
     for i, code in enumerate(board[board != 0].tolist()):
         if which(code):
-            change = code ^ (ROOK | code & WHITE)
+            change = code ^ new(code)
             record = flip(record, *(piece_bit(i) + b for b in range(5) if change >> b & 1))
     return record
+
+
+def as_rooks(record: bytes, sfen: str, which: Callable[[int], bool]) -> bytes:
+    """`record`, the position `sfen`'s, with each piece whose code `which`
+    picks made a rook of its colour."""
+    return recode(record, sfen, which, lambda code: ROOK | code & WHITE)
+
+
+def piece_codes(record: bytes, on_board: int) -> np.ndarray:
+    """The codes of `record`'s first `on_board` pieces."""
+    bits = np.unpackbits(np.frombuffer(record, dtype=np.uint8)[4:], bitorder="little")
+    return np.array(
+        [bits[piece_bit(i) : piece_bit(i) + 5] @ (1 << np.arange(5)) for i in range(on_board)]
+    )
+
+
+def every_piece_a_rook() -> bytes:
+    """`record.rs`'s `a_surplus_is_refused_before_any_owner_bit_is_read` record."""
+    record = as_rooks(STARTPOS_RECORD, STARTPOS, lambda code: code & 15 != KING)
+    board, _, _ = parse_sfen(STARTPOS)
+    on_board = int((board != 0).sum())
+    assert not (piece_codes(record, on_board) & 15 == PAWN).any(), "a pawn is left"
+    assert piece_bit(on_board) + SET[0] > STREAM_BITS, "the pawns' owner bits fit in the stream"
+    return record
+
+
+def is_black_king(code: int) -> bool:
+    return code == KING
+
+
+def as_white(code: int) -> int:
+    return code | WHITE
 
 
 TO_7F = 60 << 7
@@ -159,11 +202,12 @@ REFUSED = [
     ("piece code", flip(STARTPOS_RECORD, piece_bit(0), piece_bit(0) + 2, piece_bit(0) + 3)),
     ("census", flip(STARTPOS_RECORD, piece_bit(0), piece_bit(0) + 1, piece_bit(0) + 2)),
     ("census", flip(STARTPOS_RECORD, piece_bit(0) + 1, piece_bit(0) + 3)),
-    # Every piece but the kings a rook: the pawns' owner bits, read before the
-    # counts, would run past the stream.
-    ("census", as_rooks(STARTPOS_RECORD, STARTPOS, lambda code: code & 15 != KING)),
+    ("census", every_piece_a_rook()),
     # Rooks over their count behind gold owner bits out of order.
     ("census", as_rooks(gold_owner_bits_swapped(), MATSURI, lambda code: code == BISHOP | WHITE)),
+    # Black's king made a gold, or given White's colour: no kind past its count.
+    ("census", recode(MATSURI_RECORD, MATSURI, is_black_king, lambda _: GOLD)),
+    ("census", recode(STARTPOS_RECORD, STARTPOS, is_black_king, as_white)),
     ("pieces on the board", flip(STARTPOS_RECORD, 5 + 3)),
     ("owner bits", gold_owner_bits_swapped()),
     ("non-zero bits", flip(STARTPOS_RECORD, 287)),
@@ -179,19 +223,32 @@ REFUSED = [
             89 | TO_7F,
         )
     ],
+    # Two faults each, refused for the one `record.rs` checks first.
+    ("result code 3", flip(STARTPOS_RECORD, 1, 5 + 3)),
+    (
+        "piece code",
+        recode(flip(STARTPOS_RECORD, piece_bit(0) + 1), STARTPOS, is_black_king, as_white),
+    ),
+    ("owner bits", flip(gold_owner_bits_swapped(), 287)),
+    ("non-zero bits", with_score(flip(STARTPOS_RECORD, 287), 32000)),
+    ("score", with_score(with_move(STARTPOS_RECORD, 61), 32000)),
 ]
 
 
 @pytest.mark.parametrize(("reason", "record"), REFUSED, ids=[reason for reason, _ in REFUSED])
 def test_a_record_rust_refuses_is_refused(reason: str, record: bytes, tmp_path: Path):
     """Corrupt records, each refused for the same reason here and by `dump`,
-    behind a valid record so the refusal names the second.
+    behind a valid record so the refusal names the second; a record with two
+    faults, for the one `record.rs` checks first.
 
-    Sabotage: dropping the owner-order check turned its owner-bits case red;
-    taking the score's absolute value in int16, its -32768 case; dropping the
-    more-than-40 check, its pieces-on-the-board case; checking each kind's
+    Sabotage: dropping the owner-order check turned its two owner-bits cases
+    red; taking the score's absolute value in int16, its -32768 case; dropping
+    the more-than-40 check, its pieces-on-the-board case; checking each kind's
     count in `record.rs`'s `decode` just before reading that kind's owner
-    bits, its two rook cases."""
+    bits, its two rook cases; refusing only a second king, its king made a
+    gold; counting kings without their colours, its recoloured king. Swapping
+    any two adjacent checks here turned red a case that both refuse; so did
+    checking the score first in `record.rs`, or the move before the score."""
     with pytest.raises(ValueError, match=f"record 1: .*{reason}"):
         decode(np.vstack([one(STARTPOS_RECORD), one(record)]))
     shard = tmp_path / "refused.bin"
@@ -215,3 +272,23 @@ def test_a_shard_of_no_whole_number_of_records_is_refused(tmp_path: Path):
     empty = tmp_path / "empty.bin"
     empty.write_bytes(b"")
     assert len(decode(read_shard(empty))) == 0
+
+
+def test_a_shard_that_is_not_a_regular_file_is_refused(tmp_path: Path):
+    """Catches a pipe, whose size reads as zero, taken for an empty shard.
+
+    Sabotage: dropping the regular-file check turned this red."""
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_shard(fifo)
+
+
+def test_records_of_another_type_are_refused():
+    """Catches a wider array converted, wrapping a value past 255 into a byte.
+
+    Sabotage: converting to uint8 in `decode` again turned this red."""
+    wide = one(STARTPOS_RECORD).astype(np.int64)
+    wide[0, 10] += 256
+    with pytest.raises(TypeError, match="uint8"):
+        decode(wide)

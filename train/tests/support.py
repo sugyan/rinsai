@@ -47,7 +47,10 @@ def evaluate(network: Path, sfens: list[str]) -> tuple[np.ndarray, list, list]:
     """`rinsai-nnue`'s `evaluate` example: each position's centipawns, and its
     inputs in Black's view and in White's."""
     out = cargo_run(
-        "rinsai-nnue", [str(network)], example="evaluate", stdin="\n".join(sfens) + "\n"
+        "rinsai-nnue",
+        [str(network)],
+        example="evaluate",
+        stdin="".join(f"{sfen}\n" for sfen in sfens),
     ).stdout
     rows = [line.split("\t") for line in out.splitlines()]
     assert len(rows) == len(sfens)

@@ -498,8 +498,7 @@ struct Reader {
 }
 
 impl Reader {
-    /// The caller keeps the read inside the stream, which `N <= 40` does once
-    /// every count is checked.
+    /// The caller keeps the read inside the stream.
     fn take(&mut self, bits: usize) -> u32 {
         let mut value = 0;
         for i in 0..bits {
@@ -903,6 +902,23 @@ mod tests {
                 }
             }
         }
+        let on_board = Square::all()
+            .filter(|&s| position.piece_at(s).is_some())
+            .count();
+        let code = |i: usize| {
+            (0..5).fold(0, |code, b| {
+                code | u32::from(bit(&record, piece_bit(i) + b)) << b
+            })
+        };
+        let pawn = piece_code(Piece::new(PieceKind::Pawn, Color::Black));
+        assert!(
+            (0..on_board).all(|i| code(i) & 15 != pawn),
+            "a pawn is left"
+        );
+        assert!(
+            piece_bit(on_board) + SET[0].1 as usize > STREAM_BYTES * 8,
+            "the pawns' owner bits fit in the stream"
+        );
         assert_eq!(
             decode(&record).map(|_| ()),
             Err(DecodeError::Census("too many Rook on the board".to_owned()))
