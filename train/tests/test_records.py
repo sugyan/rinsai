@@ -15,7 +15,7 @@ from rinsai_train.records import (
     decode,
     read_shard,
 )
-from tests.support import cargo_run, dump, parse_sfen, stored_score, usi_move
+from tests.support import cargo_run, dump, positions, stored_score, usi_move
 
 STARTPOS = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1"
 MATSURI = "l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1"
@@ -62,11 +62,11 @@ def with_move(record: bytes, code: int) -> bytes:
 
 
 def expected_from_dump(lines: list[list[str]]) -> dict[str, np.ndarray]:
-    boards, hands, sides = zip(*(parse_sfen(line[0]) for line in lines), strict=True)
+    boards, hands, sides = positions([line[0] for line in lines])
     return {
-        "board": np.stack(boards),
-        "hands": np.stack(hands),
-        "side_to_move": np.array(sides),
+        "board": boards,
+        "hands": hands,
+        "side_to_move": sides,
         "score": np.array([stored_score(line[1]) for line in lines]),
         "result": np.array([["loss", "draw", "win"].index(line[3]) for line in lines]),
         "in_check": np.array([line[4] == "check" for line in lines]),
@@ -112,19 +112,18 @@ def test_the_golden_records_decode_to_their_fields():
 
     Sabotage: reading piece codes most significant bit first turned this red;
     so did stacking the hands White first."""
+    boards, hands, sides = positions([STARTPOS, MATSURI])
     startpos = decode(one(STARTPOS_RECORD))
-    board, hands, side = parse_sfen(STARTPOS)
-    np.testing.assert_array_equal(startpos.board[0], board)
-    np.testing.assert_array_equal(startpos.hands[0], hands)
-    assert (startpos.side_to_move[0], startpos.score[0], startpos.result[0]) == (side, 37, 2)
+    np.testing.assert_array_equal(startpos.board[0], boards[0])
+    np.testing.assert_array_equal(startpos.hands[0], hands[0])
+    assert (startpos.side_to_move[0], startpos.score[0], startpos.result[0]) == (sides[0], 37, 2)
     assert usi_move(int(startpos.move[0])) == "7g7f"
     assert not startpos.in_check[0] and not startpos.capture[0]
 
     matsuri = decode(one(MATSURI_RECORD))
-    board, hands, side = parse_sfen(MATSURI)
-    np.testing.assert_array_equal(matsuri.board[0], board)
-    np.testing.assert_array_equal(matsuri.hands[0], hands)
-    assert (matsuri.side_to_move[0], matsuri.score[0], matsuri.result[0]) == (side, -123, 0)
+    np.testing.assert_array_equal(matsuri.board[0], boards[1])
+    np.testing.assert_array_equal(matsuri.hands[0], hands[1])
+    assert (matsuri.side_to_move[0], matsuri.score[0], matsuri.result[0]) == (sides[1], -123, 0)
     assert usi_move(int(matsuri.move[0])) == "N*3b"
 
 
@@ -138,16 +137,6 @@ def test_each_score_bands_edges_read_as_dump_reads_them(tmp_path: Path):
     records = decode(read_shard(shard))
     np.testing.assert_array_equal(records.score, scores)
     assert_reads_as_dump(records, dump(shard))
-
-
-def gold_owner_bits_swapped() -> bytes:
-    """The matsuri record, whose hands hold one gold each, with its gold owner
-    bits `0 1` swapped to `1 0`."""
-    board, hands, _ = parse_sfen(MATSURI)
-    on_board = int((board != 0).sum())
-    before_gold = int(hands[:, :4].sum())
-    gold = piece_bit(on_board) + before_gold
-    return flip(MATSURI_RECORD, gold, gold + 1)
 
 
 def piece_codes(record: bytes) -> np.ndarray:
@@ -186,6 +175,15 @@ def every_piece_a_rook() -> bytes:
 
 # Each kind code's hand kind, pawn 1 to rook 7, or 0.
 UNPROMOTED = np.array([0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 6, 7, 0])
+
+
+def gold_owner_bits_swapped() -> bytes:
+    """The matsuri record, whose hands hold one gold each, with its gold owner
+    bits `0 1` swapped to `1 0`."""
+    codes = piece_codes(MATSURI_RECORD)
+    in_hand = SET - np.bincount(UNPROMOTED[codes & 15], minlength=8)[1:]
+    gold = piece_bit(len(codes)) + int(in_hand[:4].sum())
+    return flip(MATSURI_RECORD, gold, gold + 1)
 
 
 def kings_alone(record: bytes) -> bytes:

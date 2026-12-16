@@ -9,7 +9,6 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 
 LETTERS = "PLNSGBRK"
-PROMOTED = {"P": 9, "L": 10, "N": 11, "S": 12, "B": 13, "R": 14}
 FILES_RANKS = "abcdefghi"
 REPETITION = 30000
 MATE = 32000
@@ -64,36 +63,24 @@ def square(name: str) -> int:
     return 9 * (int(name[0]) - 1) + FILES_RANKS.index(name[1])
 
 
-def parse_sfen(sfen: str) -> tuple[np.ndarray, np.ndarray, int]:
-    """An SFEN, with or without its leading `sfen`, as a board of piece codes,
-    hands and the side to move, laid out as `rinsai_train.records` lays them."""
-    fields = sfen.split()
-    if fields[0] == "sfen":
-        fields = fields[1:]
-    rows, side, hands_text = fields[:3]
-    board = np.zeros(81, dtype=np.uint8)
-    for rank, row in enumerate(rows.split("/"), start=1):
-        file = 9
-        promoted = False
-        for ch in row:
-            if ch.isdigit():
-                file -= int(ch)
-            elif ch == "+":
-                promoted = True
-            else:
-                kind = PROMOTED[ch.upper()] if promoted else LETTERS.index(ch.upper()) + 1
-                board[9 * (file - 1) + rank - 1] = kind | (ch.islower() << 4)
-                file -= 1
-                promoted = False
-    hands = np.zeros((2, 7), dtype=np.uint8)
-    count = 0
-    for ch in "" if hands_text == "-" else hands_text:
-        if ch.isdigit():
-            count = 10 * count + int(ch)
-        else:
-            hands[int(ch.islower()), LETTERS.index(ch.upper())] += max(count, 1)
-            count = 0
-    return board, hands, {"b": 0, "w": 1}[side]
+def positions(sfens: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`rinsai-selfplay`'s `position-codes` example: each SFEN's board of piece
+    codes, hands and side to move, laid out as `rinsai_train.records` lays
+    them."""
+    out = cargo_run(
+        "rinsai-selfplay",
+        [],
+        example="position-codes",
+        stdin="".join(f"{sfen}\n" for sfen in sfens),
+    ).stdout
+    rows = [line.split("\t") for line in out.splitlines()]
+    assert len(rows) == len(sfens)
+
+    def field(k: int) -> np.ndarray:
+        return np.array([[int(c) for c in row[k].split(",")] for row in rows], dtype=np.uint8)
+
+    sides = np.array([int(row[0]) for row in rows], dtype=np.uint8)
+    return field(1).reshape(len(rows), 81), field(2).reshape(len(rows), 2, 7), sides
 
 
 def stored_score(label: str) -> int:
