@@ -117,3 +117,15 @@ def test_a_narrow_king_numbers_as_a_wide_one(dtype: type):
             hand_index(perspective, kings, BLACK, 0, 1),
             err_msg=f"hand, view {perspective}",
         )
+
+
+def test_a_king_that_is_not_an_integer_is_refused():
+    """Catches a fraction or a string converted into a king square.
+
+    Sabotage: converting the king to int64 again turned this red, in each
+    function."""
+    for king in (np.array([44.7]), "44"):
+        with pytest.raises(TypeError):
+            board_index(BLACK, king, PAWN, 10)
+        with pytest.raises(TypeError):
+            hand_index(BLACK, king, BLACK, 0, 1)

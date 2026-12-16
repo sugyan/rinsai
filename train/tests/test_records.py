@@ -150,41 +150,60 @@ def gold_owner_bits_swapped() -> bytes:
     return flip(MATSURI_RECORD, gold, gold + 1)
 
 
-def recode(
-    record: bytes, sfen: str, which: Callable[[int], bool], new: Callable[[int], int]
-) -> bytes:
-    """`record`, the position `sfen`'s, with each piece whose code `which`
-    picks given the code `new` makes of it."""
-    board, _, _ = parse_sfen(sfen)
-    for i, code in enumerate(board[board != 0].tolist()):
+def piece_codes(record: bytes) -> np.ndarray:
+    """The codes of `record`'s pieces, read from its bytes."""
+    bits = np.unpackbits(np.frombuffer(record, dtype=np.uint8)[4:], bitorder="little")
+    on_board = int(bits[5 : piece_bit(0)].sum())
+    return np.array(
+        [bits[piece_bit(i) : piece_bit(i) + 5] @ (1 << np.arange(5)) for i in range(on_board)]
+    )
+
+
+def recode(record: bytes, which: Callable[[int], bool], new: Callable[[int], int]) -> bytes:
+    """`record` with each piece whose code `which` picks given the code `new`
+    makes of it."""
+    for i, code in enumerate(piece_codes(record).tolist()):
         if which(code):
             change = code ^ new(code)
             record = flip(record, *(piece_bit(i) + b for b in range(5) if change >> b & 1))
     return record
 
 
-def as_rooks(record: bytes, sfen: str, which: Callable[[int], bool]) -> bytes:
-    """`record`, the position `sfen`'s, with each piece whose code `which`
-    picks made a rook of its colour."""
-    return recode(record, sfen, which, lambda code: ROOK | code & WHITE)
-
-
-def piece_codes(record: bytes, on_board: int) -> np.ndarray:
-    """The codes of `record`'s first `on_board` pieces."""
-    bits = np.unpackbits(np.frombuffer(record, dtype=np.uint8)[4:], bitorder="little")
-    return np.array(
-        [bits[piece_bit(i) : piece_bit(i) + 5] @ (1 << np.arange(5)) for i in range(on_board)]
-    )
+def as_rooks(record: bytes, which: Callable[[int], bool]) -> bytes:
+    """`record` with each piece whose code `which` picks made a rook of its
+    colour."""
+    return recode(record, which, lambda code: ROOK | code & WHITE)
 
 
 def every_piece_a_rook() -> bytes:
     """`record.rs`'s `a_surplus_is_refused_before_any_owner_bit_is_read` record."""
-    record = as_rooks(STARTPOS_RECORD, STARTPOS, lambda code: code & 15 != KING)
-    board, _, _ = parse_sfen(STARTPOS)
-    on_board = int((board != 0).sum())
-    assert not (piece_codes(record, on_board) & 15 == PAWN).any(), "a pawn is left"
-    assert piece_bit(on_board) + SET[0] > STREAM_BITS, "the pawns' owner bits fit in the stream"
+    record = as_rooks(STARTPOS_RECORD, lambda code: code & 15 != KING)
+    codes = piece_codes(record)
+    assert not (codes & 15 == PAWN).any(), "a pawn is left"
+    assert piece_bit(len(codes)) + SET[0] > STREAM_BITS, "the pawns' owner bits fit in the stream"
     return record
+
+
+# Each kind code's hand kind, pawn 1 to rook 7, or 0.
+UNPROMOTED = np.array([0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 6, 7, 0])
+
+
+def kings_alone(record: bytes) -> bytes:
+    """`record`, asserting that only its kings fail the census."""
+    codes = piece_codes(record)
+    kings = [int((codes == KING | colour << 4).sum()) for colour in (0, 1)]
+    assert kings != [1, 1], "one king of each colour"
+    counts = np.bincount(UNPROMOTED[codes & 15], minlength=8)[1:]
+    assert (counts <= SET).all(), "a kind past its count"
+    return record
+
+
+def both(base: bytes, first: bytes, second: bytes) -> bytes:
+    """`base` with the changes `first` and `second` each make to it, which
+    share no byte."""
+    a, b, c = (np.frombuffer(r, dtype=np.uint8) for r in (base, first, second))
+    assert not ((b != a) & (c != a)).any(), "the two change a byte in common"
+    return (a ^ b ^ c).tobytes()
 
 
 def is_black_king(code: int) -> bool:
@@ -196,42 +215,43 @@ def as_white(code: int) -> int:
 
 
 TO_7F = 60 << 7
+RESULT_3 = flip(STARTPOS_RECORD, 1)
+KIND_0 = flip(STARTPOS_RECORD, piece_bit(0) + 1)
+TWO_WHITE_KINGS = kings_alone(recode(STARTPOS_RECORD, is_black_king, as_white))
+FORTY_ONE = flip(STARTPOS_RECORD, 5 + 3)
+OWNER_ORDER = gold_owner_bits_swapped()
+TAIL = flip(STARTPOS_RECORD, 287)
+MATSURI_TAIL = flip(MATSURI_RECORD, 287)
+NO_BAND = with_score(STARTPOS_RECORD, 32000)
+NO_SQUARE = with_move(STARTPOS_RECORD, 61)
 REFUSED = [
-    ("result code 3", flip(STARTPOS_RECORD, 1)),
-    ("piece code", flip(STARTPOS_RECORD, piece_bit(0) + 1)),
+    ("result code 3", RESULT_3),
+    ("piece code", KIND_0),
     ("piece code", flip(STARTPOS_RECORD, piece_bit(0), piece_bit(0) + 2, piece_bit(0) + 3)),
     ("census", flip(STARTPOS_RECORD, piece_bit(0), piece_bit(0) + 1, piece_bit(0) + 2)),
     ("census", flip(STARTPOS_RECORD, piece_bit(0) + 1, piece_bit(0) + 3)),
     ("census", every_piece_a_rook()),
     # Rooks over their count behind gold owner bits out of order.
-    ("census", as_rooks(gold_owner_bits_swapped(), MATSURI, lambda code: code == BISHOP | WHITE)),
-    # Black's king made a gold, or given White's colour: no kind past its count.
-    ("census", recode(MATSURI_RECORD, MATSURI, is_black_king, lambda _: GOLD)),
-    ("census", recode(STARTPOS_RECORD, STARTPOS, is_black_king, as_white)),
-    ("pieces on the board", flip(STARTPOS_RECORD, 5 + 3)),
-    ("owner bits", gold_owner_bits_swapped()),
-    ("non-zero bits", flip(STARTPOS_RECORD, 287)),
-    *[("score", with_score(STARTPOS_RECORD, v)) for v in (32000, -32000, 32767, -32768)],
+    ("census", as_rooks(OWNER_ORDER, lambda code: code == BISHOP | WHITE)),
+    ("census", kings_alone(recode(MATSURI_RECORD, is_black_king, lambda _: GOLD))),
+    ("census", TWO_WHITE_KINGS),
+    ("pieces on the board", FORTY_ONE),
+    ("owner bits", OWNER_ORDER),
+    ("non-zero bits", TAIL),
+    ("non-zero bits", MATSURI_TAIL),
+    ("score", NO_BAND),
+    *[("score", with_score(STARTPOS_RECORD, v)) for v in (-32000, 32767, -32768)],
+    ("move code", NO_SQUARE),
     *[
         ("move code", with_move(STARTPOS_RECORD, code))
-        for code in (
-            61 | TO_7F | 1 << 15,
-            82 | TO_7F | 1 << 14,
-            61,
-            61 | 82 << 7,
-            TO_7F,
-            89 | TO_7F,
-        )
+        for code in (61 | TO_7F | 1 << 15, 82 | TO_7F | 1 << 14, 61 | 82 << 7, TO_7F, 89 | TO_7F)
     ],
-    # Two faults each, refused for the one `record.rs` checks first.
-    ("result code 3", flip(STARTPOS_RECORD, 1, 5 + 3)),
-    (
-        "piece code",
-        recode(flip(STARTPOS_RECORD, piece_bit(0) + 1), STARTPOS, is_black_king, as_white),
-    ),
-    ("owner bits", flip(gold_owner_bits_swapped(), 287)),
-    ("non-zero bits", with_score(flip(STARTPOS_RECORD, 287), 32000)),
-    ("score", with_score(with_move(STARTPOS_RECORD, 61), 32000)),
+    # Two of the records above at once.
+    ("result code 3", both(STARTPOS_RECORD, RESULT_3, FORTY_ONE)),
+    ("piece code", both(STARTPOS_RECORD, KIND_0, TWO_WHITE_KINGS)),
+    ("owner bits", both(MATSURI_RECORD, OWNER_ORDER, MATSURI_TAIL)),
+    ("non-zero bits", both(STARTPOS_RECORD, TAIL, NO_BAND)),
+    ("score", both(STARTPOS_RECORD, NO_BAND, NO_SQUARE)),
 ]
 
 
