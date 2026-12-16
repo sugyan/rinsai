@@ -1,0 +1,24 @@
+[project]
+name = "rinsai-train"
+version = "0.1.0"
+description = "rinsai's trainer: the record reader, HalfKP inputs and the network file"
+authors = [{ name = "sugyan" }]
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["B", "I", "UP"]

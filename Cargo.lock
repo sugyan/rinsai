@@ -47,6 +47,7 @@ dependencies = [
  "rinsai-game",
  "rinsai-search",
  "shogi_core",
+ "shogi_usi_parser",
 ]
 
 [[package]]
