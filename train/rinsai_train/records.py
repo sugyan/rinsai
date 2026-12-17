@@ -26,6 +26,9 @@ SET = np.array([18, 4, 4, 4, 4, 2, 2])
 _HAND_KIND = np.array([-1, 0, 1, 2, 3, 4, 5, 6, -1, 0, 1, 2, 3, 5, 6, -1])
 
 MATE = 32000
+# The largest |score| that is centipawns; past it, a score is a perpetual
+# check won or lost in the tree, or a mate.
+EVALUATION_MAX = 29999
 
 _OCCUPANCY = 5
 _PIECES = _OCCUPANCY + 81
