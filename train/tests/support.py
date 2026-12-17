@@ -130,3 +130,38 @@ def random_network(seed: int, l1: int, l2: int, l3: int):
         out_bias=-(ACTIVATION_MAX // 2) * int(out_weights.sum(dtype=np.int64)),
         out_weights=out_weights,
     )
+
+
+def spread_model(seed: int, l1: int, l2: int, l3: int):
+    """A float model that the integer network reaches exactly: `quantize`
+    rounds none of its values, and each hidden weight is -1, 0 or 1, so every
+    hidden sum is a whole number of activation steps. On real positions each
+    layer's activations reach both ends of its clip and mostly lie inside."""
+    import torch
+
+    from rinsai_train.model import SUM_SCALE, WEIGHT_SCALE, Model
+    from rinsai_train.network import ACTIVATION_MAX
+
+    generator = torch.Generator().manual_seed(seed)
+
+    def uniform(shape, low: float, high: float) -> torch.Tensor:
+        return torch.rand(shape, generator=generator, dtype=torch.float64) * (high - low) + low
+
+    def on(values: torch.Tensor, steps: int) -> torch.Tensor:
+        return torch.round(values * steps) / steps
+
+    model = Model(l1, l2, l3).double()
+    with torch.no_grad():
+        model.ft_bias.copy_(on(uniform(l1, 0.2, 0.8), ACTIVATION_MAX))
+        noise = torch.randn(model.ft.weight.shape, generator=generator, dtype=torch.float64)
+        model.ft.weight.copy_(on(noise * 0.05, ACTIVATION_MAX))
+        for layer in (model.h1, model.h2):
+            layer.weight.zero_()
+            for row in layer.weight:
+                picked = torch.randperm(layer.in_features, generator=generator)[:2]
+                row[picked] = torch.randint(0, 2, (2,), generator=generator).double() * 2 - 1
+            centre = 0.5 * layer.weight.sum(dim=1)
+            layer.bias.copy_(on(uniform(layer.out_features, 0.3, 0.7) - centre, ACTIVATION_MAX))
+        model.out.weight.copy_(on(uniform(model.out.weight.shape, -1.9, 1.9), WEIGHT_SCALE))
+        model.out.bias.copy_(on(-0.5 * model.out.weight.sum(dim=1), SUM_SCALE))
+    return model
