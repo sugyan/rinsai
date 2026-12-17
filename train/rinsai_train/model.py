@@ -87,7 +87,7 @@ def quantize(model: Model, scale: int) -> Network:
     past its type, rather than saturating it."""
 
     def fixed(name: str, values: torch.Tensor, steps: int, dtype) -> np.ndarray:
-        rounded = torch.round(values.detach().double() * steps).cpu().numpy()
+        rounded = torch.round(values.detach().cpu().double() * steps).numpy()
         info = np.iinfo(dtype)
         outside = (rounded < info.min) | (rounded > info.max)
         if outside.any():

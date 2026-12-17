@@ -1,0 +1,315 @@
+import hashlib
+import itertools
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from torch.nn import functional
+
+from rinsai_train import train as trainer
+from rinsai_train.data import Filter, Shards
+from rinsai_train.features import halfkp
+from rinsai_train.model import WEIGHT_MAX, WEIGHT_MIN, Model, quantize
+from rinsai_train.network import forward
+from rinsai_train.records import MATE, read_shard
+from rinsai_train.train import OUTPUTS, Config, agreement, main, target, train
+from tests.support import ROOT, cargo_run, evaluate, spread_model
+
+SCALE = 600
+SHAPE = (16, 8, 8)
+SCORE = 300
+EPOCHS = 10
+EVERY = Filter(in_check=False, capture=False, max_score=MATE)
+
+
+def run(*args) -> subprocess.CompletedProcess:
+    """The trainer's command line, from the directory it runs in."""
+    command = [sys.executable, "-m", "rinsai_train.train", *map(str, args)]
+    return subprocess.run(command, cwd=ROOT / "train", capture_output=True, text=True, check=False)
+
+
+def arguments(shard: Path, out: Path) -> list[str]:
+    """A small run on `shard` into `out`, every record kept and the score the
+    whole target."""
+    l1, l2, l3 = SHAPE
+    return [
+        *("--shards", str(shard), "--out", str(out)),
+        *("--l1", str(l1), "--l2", str(l2), "--l3", str(l3)),
+        *("--batch", "64", "--epochs", str(EPOCHS), "--lr", "1e-2", "--seed", "1"),
+        *("--scale", str(SCALE), "--lambda", "1", "--keep-in-check", "--keep-captures"),
+    ]
+
+
+@pytest.fixture(scope="module")
+def constant(small_shard: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The command line's output directory after a run on the small shard with
+    every score rewritten to `SCORE`; the shard is `shard.bin` beside it."""
+    raw = read_shard(small_shard).copy()
+    raw[:, 0:2] = np.array([SCORE], dtype="<i2").view(np.uint8)
+    base = tmp_path_factory.mktemp("constant")
+    shard = base / "shard.bin"
+    shard.write_bytes(raw.tobytes())
+    done = run(*arguments(shard, base / "run"))
+    assert done.returncode == 0, done.stderr
+    return base / "run"
+
+
+def test_the_target_weighs_the_score_by_lambda_and_the_result_by_the_rest():
+    """Catches the target reading the score at another scale or with another
+    sign, the result at another scale, or giving either the other's share: at
+    λ 1 it is the score's probability, at λ 0 the result's, and between them
+    their mix.
+
+    Sabotage: swapping the two shares turned this red; so did reading the
+    score at twice the scale, flipping its sign, and not halving the
+    result."""
+    score = torch.tensor([0, 300, -300, 1200, -1200, 0], dtype=torch.int16)
+    result = torch.tensor([2, 0, 1, 2, 0, 1], dtype=torch.uint8)
+    for lam in (1.0, 0.0, 0.25):
+        wanted = [
+            lam / (1 + math.exp(-s / SCALE)) + (1 - lam) * r / 2
+            for s, r in zip(score.tolist(), result.tolist(), strict=True)
+        ]
+        np.testing.assert_allclose(target(score, result, SCALE, lam), wanted, rtol=0, atol=1e-6)
+
+
+def test_training_lowers_the_loss_each_epoch_alike_each_run(small_shard):
+    """Catches training that does not descend, or that depends on anything
+    but its settings and its data: on the small shard each epoch's mean loss
+    is below the one before, and a second run logs the same losses and
+    makes the same network.
+
+    Sabotage: dropping the optimizer's step turned this red; so did not
+    seeding the model."""
+    config = Config(*SHAPE, batch=64, epochs=4, lr=1e-2, seed=1, scale=SCALE, lam=0.5, device="cpu")
+
+    def once() -> tuple[list[float], bytes]:
+        losses = []
+        model = train(config, Shards([small_shard], Filter()), lambda e: losses.append(e["loss"]))
+        return losses, quantize(model, SCALE).to_bytes()
+
+    losses, written = once()
+    assert once() == (losses, written)
+    assert len(losses) == config.epochs
+    assert all(later < earlier for earlier, later in itertools.pairwise(losses))
+
+
+def test_an_epochs_loss_is_the_models_on_every_record_read_as_it_is(small_shard, small_records):
+    """Catches training giving the model another record's inputs or another
+    side to move, the target other labels or settings, or an epoch's loss
+    averaged otherwise: at a learning rate of 0, an epoch logs the mean loss
+    of the model it returns over every record of the small shard, each with
+    its own views, side to move, score and result.
+
+    ⚠️ It can fail only on a model whose loss moves when a record is read
+    otherwise, so swapping the views and reading the scores a record late
+    are asserted to move it.
+
+    Sabotage: swapping the views turned this red; so did giving the model
+    Black to move always, swapping the score and the result, giving the
+    score the whole target, and averaging the loss as if every batch were
+    full."""
+    config = Config(*SHAPE, batch=64, epochs=1, lr=0.0, seed=1, scale=SCALE, lam=0.5, device="cpu")
+    logged = []
+    model = train(config, Shards([small_shard], EVERY), lambda e: logged.append(e["loss"]))
+    views = [torch.from_numpy(halfkp(small_records, view)) for view in (0, 1)]
+    side = torch.from_numpy(small_records.side_to_move)
+    score = small_records.score.astype(np.float64)
+    result = small_records.result.astype(np.float64)
+
+    def loss(black, white, score) -> float:
+        with torch.no_grad():
+            logit = model(black, white, side).double()
+        wanted = torch.from_numpy(0.5 / (1 + np.exp(-score / SCALE)) + 0.5 * result / 2)
+        return functional.binary_cross_entropy_with_logits(logit, wanted).item()
+
+    read = loss(*views, score)
+    assert logged == [pytest.approx(read, rel=1e-6)]
+    for otherwise in (loss(views[1], views[0], score), loss(*views, np.roll(score, 1))):
+        assert otherwise != pytest.approx(read, rel=1e-4)
+
+
+def test_training_keeps_every_hidden_and_output_weight_inside_int8(small_shard):
+    """Catches training leaving a hidden or output weight past what `int8`
+    holds, which `quantize` refuses: at a learning rate that drives weights
+    past it, every layer's weights end inside it, and the model is taken.
+
+    ⚠️ It can fail only if training reaches past `int8`, so every layer is
+    asserted to hold a weight at one of its ends.
+
+    Sabotage: dropping the clip turned this red; so did clipping before the
+    step rather than after it."""
+    config = Config(*SHAPE, batch=64, epochs=2, lr=1.0, seed=1, scale=SCALE, lam=0.5, device="cpu")
+    model = train(config, Shards([small_shard], Filter()), lambda e: None)
+    for layer in (model.h1, model.h2, model.out):
+        assert ((layer.weight == WEIGHT_MIN) | (layer.weight == WEIGHT_MAX)).any()
+    quantize(model, SCALE)
+
+
+def test_agreement_is_the_networks_distance_from_the_model_on_the_first_reads(
+    small_shard, monkeypatch
+):
+    """Catches the log's agreement measuring other positions, reading the
+    model at another scale, or giving the mean as the largest: it is the
+    mean and the largest distance between the network's centipawns and the
+    model's, over the first positions an epoch of the run reads.
+
+    ⚠️ Distances all alike would hide the two swapped, and every position
+    read would hide which come first, so the distances are asserted to vary
+    and the shard to hold more positions than are compared.
+
+    Sabotage: comparing the second epoch's first positions turned this red;
+    so did reading the model at one more centipawn a unit, and swapping the
+    mean and the largest."""
+    monkeypatch.setattr(trainer, "AGREEMENT_POSITIONS", 100)
+    shards = Shards([small_shard], Filter())
+    assert len(shards) > trainer.AGREEMENT_POSITIONS
+    config = Config(*SHAPE, batch=64, epochs=1, lr=1e-2, seed=3, scale=SCALE, lam=0.5, device="cpu")
+    model = spread_model(1, *SHAPE)
+    network = quantize(model, SCALE)
+    batch = next(shards.batches(config.seed, 0, trainer.AGREEMENT_POSITIONS))
+    with torch.no_grad():
+        logit = model(batch.black, batch.white, batch.side_to_move).numpy()
+    passed = forward(network, batch.black.numpy(), batch.white.numpy(), batch.side_to_move.numpy())
+    error = np.abs(logit * SCALE - passed.centipawns)
+    assert error.max() > error.mean()
+    assert agreement(model, network, shards, config) == pytest.approx(
+        {"positions": len(batch), "mean_cp": error.mean(), "max_cp": error.max()}
+    )
+
+
+def test_a_network_trained_to_one_score_evaluates_every_position_at_it(
+    constant, small_records, small_dump
+):
+    """Catches the target and the network file reading the score at different
+    scales, or the score read from the other side: the engine evaluates every
+    position of the small shard at the one score its network was trained to,
+    to within what quantizing moves it.
+
+    ⚠️ A sign lost for one side shows only on that side's moves, so the shard
+    is asserted to hold both sides'.
+
+    Sabotage: quantizing at twice the scale turned this red; so did reading
+    the score at twice the scale or with its sign flipped, swapping the
+    score and the result, dropping the optimizer's step or its clearing of
+    the gradients, and writing the file a byte short."""
+    assert set(np.unique(small_records.side_to_move)) == {0, 1}
+    centipawns, _, _ = evaluate(constant / "network.nnue", [line[0] for line in small_dump])
+    assert np.abs(centipawns - SCORE).max() <= 15
+
+
+def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
+    """Catches the log disagreeing with the run it records: it opens with the
+    settings and the records kept, logs each epoch, and closes with the
+    network file's SHA-256 and how far the file's evaluations lie from
+    those of the model in `model.pt`, which quantizes to the file.
+
+    Sabotage: taking the digest of all but the file's first byte turned this
+    red; so did writing the file a byte short, quantizing at twice the scale,
+    reading the agreement's model at one more centipawn a unit, and taking
+    `--keep-in-check` or `--keep-captures` the wrong way round."""
+    lines = [json.loads(line) for line in (constant / "log.jsonl").read_text().splitlines()]
+    first, last = lines[0], lines[-1]
+    l1, l2, l3 = SHAPE
+    assert first["config"] == {
+        "l1": l1,
+        "l2": l2,
+        "l3": l3,
+        "batch": 64,
+        "epochs": EPOCHS,
+        "lr": 1e-2,
+        "seed": 1,
+        "scale": SCALE,
+        "lam": 1.0,
+        "device": "cpu",
+    }
+    assert first["records"] == len(small_records)
+    assert [line["epoch"] for line in lines[1:-1]] == list(range(EPOCHS))
+    written = (constant / "network.nnue").read_bytes()
+    assert last["sha256"] == hashlib.sha256(written).hexdigest()
+
+    model = Model(*SHAPE)
+    model.load_state_dict(torch.load(constant / "model.pt"))
+    network = quantize(model, SCALE)
+    assert network.to_bytes() == written
+    black, white = halfkp(small_records, 0), halfkp(small_records, 1)
+    side = small_records.side_to_move
+    with torch.no_grad():
+        logit = model(torch.from_numpy(black), torch.from_numpy(white), torch.from_numpy(side))
+    centipawns = forward(network, black, white, side).centipawns
+    error = np.abs(logit.double().numpy() * SCALE - centipawns)
+    assert last["agreement"] == pytest.approx(
+        {"positions": len(small_records), "mean_cp": error.mean(), "max_cp": error.max()}
+    )
+
+
+def test_the_engine_searches_with_the_trained_network(constant):
+    """Catches the command line writing a network the engine refuses to
+    search with: `rinsai bench` runs on it.
+
+    Sabotage: writing the file a byte short turned this red."""
+    done = cargo_run("rinsai", ["bench", "3", "--eval-file", str(constant / "network.nnue")])
+    assert "total" in done.stdout
+
+
+def test_the_command_line_refuses_to_overwrite_a_run(constant):
+    """Catches a second run into a directory overwriting the first's
+    outputs: it is refused before it trains, and the outputs are as they
+    were.
+
+    Sabotage: dropping the check turned this red."""
+    before = {name: (constant / name).read_bytes() for name in OUTPUTS}
+    done = run(*arguments(constant.parent / "shard.bin", constant))
+    assert done.returncode == 2 and "already holds" in done.stderr
+    assert {name: (constant / name).read_bytes() for name in OUTPUTS} == before
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (("--l1", "0"), "--l1 must be 1 to 2048"),
+        (("--l2", "129"), "--l2 must be 1 to 128"),
+        (("--l3", "0"), "--l3 must be 1 to 128"),
+        (("--batch", "0"), "--batch must be positive"),
+        (("--epochs", "0"), "--epochs must be positive"),
+        (("--lr", "0"), "--lr must be positive"),
+        (("--scale", "0"), "--scale must be positive"),
+        (("--seed", "-1"), "--seed must not be negative"),
+        (("--lambda", "1.5"), "--lambda must be 0 to 1"),
+    ],
+)
+def test_the_command_line_refuses_settings_it_cannot_train_with(
+    small_shard, tmp_path, capsys, change, reason
+):
+    """Catches a setting the engine's loader or training cannot take going
+    through to a run: each is refused before the run starts, with its
+    reason.
+
+    Sabotage: checking `--l2` against the feature transformer's limit turned
+    its case red; so did leaving `--l3` or `--batch` unchecked, taking an
+    `--lr` of 0 or a `--seed` of -1, and dropping λ's upper bound."""
+    args = arguments(small_shard, tmp_path / "run")
+    flag = args.index(change[0])
+    args[flag + 1] = change[1]
+    with pytest.raises(SystemExit) as refused:
+        main(args)
+    assert refused.value.code == 2
+    assert reason in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
+
+
+def test_the_command_line_refuses_a_filter_that_keeps_nothing(small_shard, tmp_path):
+    """Catches a run on no records: one whose filter keeps nothing is refused
+    before it trains.
+
+    Sabotage: training on no records turned this red; so did ignoring
+    `--max-score`, and making the output directory before the checks."""
+    args = arguments(small_shard, tmp_path / "run") + ["--max-score", "-1"]
+    with pytest.raises(SystemExit, match="the filter keeps no record"):
+        main(args)
+    assert not (tmp_path / "run").exists()
