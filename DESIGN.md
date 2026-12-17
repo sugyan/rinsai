@@ -65,8 +65,8 @@ rinsai/
 │   ├── rinsai/            # bin: the engine. USI on stdio by default
 │   └── xtask/             # bin: fetch-floodgate / gen-openings / sprt;
 │                          #      fetch-net and release join later
-├── train/                 # Python: the record reader, HalfKP inputs, the network file;
-│                          #      the PyTorch model, training and quantization join later
+├── train/                 # Python: the record reader, HalfKP inputs, the network file,
+│                          #      and the PyTorch model, its training and quantization
 ├── positions/             # the frozen bench and opening sets
 ├── tools/                 # match harness config, ladder definitions
 └── .github/workflows/     # fmt / clippy -D warnings / test / MSRV / cargo-deny
