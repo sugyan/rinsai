@@ -4,8 +4,9 @@
 
 writes into DIR `model.pt`, the float model's state; `network.nnue`, the
 network file; and `log.jsonl`, one JSON object a line: the run's settings,
-each epoch's mean loss, then the network's SHA-256 and how far its
-evaluations lie from the float model's.
+shards and filter and how many records the filter keeps, each epoch's mean
+loss, then the network's SHA-256 and how far its evaluations lie from the
+float model's.
 """
 
 import argparse
@@ -26,7 +27,8 @@ from rinsai_train.network import MAX_HIDDEN, MAX_L1, Network, forward
 from rinsai_train.records import EVALUATION_MAX
 
 OUTPUTS = ("model.pt", "network.nnue", "log.jsonl")
-# Positions the log compares the network's evaluations with the model's on.
+# The most positions the log compares the network's evaluations with the
+# model's on.
 AGREEMENT_POSITIONS = 4096
 
 
@@ -82,7 +84,7 @@ def train(config: Config, shards: Shards, log: Callable[[dict], None]) -> Model:
 
 def agreement(model: Model, network: Network, shards: Shards, config: Config) -> dict:
     """How far `network`'s centipawns lie from the model's, on the first
-    positions an epoch of the run reads."""
+    positions the run's first epoch reads."""
     batch = next(shards.batches(config.seed, 0, AGREEMENT_POSITIONS))
     device = next(model.parameters()).device
     with torch.no_grad():
@@ -112,7 +114,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--lambda", dest="lam", type=float, required=True, help="the score's share of the target"
     )
-    parser.add_argument("--device", default="cpu", help="cpu, cuda or mps")
+    parser.add_argument("--device", default="cpu", help="the torch device to train on")
     parser.add_argument("--keep-in-check", action="store_true")
     parser.add_argument("--keep-captures", action="store_true")
     parser.add_argument("--max-score", type=int, default=EVALUATION_MAX)

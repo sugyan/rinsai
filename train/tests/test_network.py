@@ -125,14 +125,14 @@ def test_forward_refuses_an_input_the_engine_has_no_column_for():
 def test_the_accumulator_bound_is_the_engines(tmp_path):
     """Catches `to_bytes` writing a feature transformer the engine refuses,
     or refusing one it loads: a bias and a full set of the widest weight that
-    reach `I16_MAX`, of either sign, load in both, one more on the bias is
-    refused by both, and one wide weight in the last input's column is
-    refused under its output.
+    reach `I16_MAX`, of either sign, load, one more on |bias| is refused by
+    both, and one wide weight in the last input's column is refused under its
+    output.
 
     Sabotage: leaving the bias out of the feature transformer's bound turned
-    this red; so did taking the widest weight with its sign, counting one
-    input fewer than a set holds, taking the widest weight over the other
-    axis, and `to_bytes` not asking for a refusal at all."""
+    this red; so did taking the greatest weight rather than the widest,
+    counting one input fewer than a set holds, taking the widest weight over
+    the other axis, and `to_bytes` not asking for a refusal at all."""
     path = tmp_path / "net"
     assert 11 + MAX_ACTIVE * 862 == I16_MAX
 
@@ -161,10 +161,11 @@ def test_the_sum_bounds_are_the_engines(tmp_path):
     layer's bound: each reaches `I32_MAX` and loads, and one past is refused,
     under the output that passes it.
 
-    Sabotage: leaving the bias out of a layer's bound turned this red; so did
-    summing the weights with their signs, checking the outputs from the second
-    on, dropping the output layer's bound, and checking the scaled bound
-    before the sums."""
+    Sabotage: leaving the bias out of every hidden and output layer's bound,
+    and the scaled bound, turned this red; so did summing the weights with
+    their signs in each, checking the hidden and output layers' outputs from
+    the second on, dropping the output layer's bound, and checking the scaled
+    bound before the sums."""
     path = tmp_path / "net"
 
     def set_(array: str, index, value):
@@ -203,8 +204,9 @@ def test_the_sum_bounds_are_the_engines(tmp_path):
 
 def test_the_scaled_bound_is_the_engines(tmp_path):
     """Catches `to_bytes` and the engine disagreeing on the output's bound
-    once scaled to centipawns: at it the network loads, and one past is
-    refused, at a scale that is not a whole number and at one that is.
+    once scaled to centipawns: the largest bound that fits loads, and one
+    more is refused, at a scale that is not a whole number and at one that
+    is.
 
     Sabotage: dropping the scaled bound turned this red; so did scaling by the
     numerator alone."""
@@ -230,11 +232,11 @@ def test_the_scaled_bound_is_the_engines(tmp_path):
 
 def test_the_header_limits_are_the_engines(tmp_path):
     """Catches `to_bytes` and the engine disagreeing on a layer's width or on
-    the scale: the widest hidden layers load, and a width of zero, one past
-    the widest, or a scale term that is not positive is refused by both.
+    the scale: the widest hidden layers load, and a width of zero, a hidden
+    layer one wider, or a scale term that is not positive is refused by both.
 
-    Sabotage: accepting a width of 0 turned this red; so did refusing a width
-    at its limit, and dropping the scale's check."""
+    Sabotage: accepting a width of 0 in every layer turned this red; so did
+    refusing every width at its limit, and dropping the scale's check."""
     path = tmp_path / "net"
     assert refusal(zero(1, MAX_HIDDEN, MAX_HIDDEN), path) is None
     for shape, reason in [
@@ -252,10 +254,11 @@ def test_the_header_limits_are_the_engines(tmp_path):
 
 def test_to_bytes_refuses_for_the_engines_first_reason(tmp_path):
     """Catches `to_bytes` checking in another order than the engine's loader,
-    so that a network refused twice over is refused for another reason: each
-    adjacent pair of the loader's checks has a case both of them refuse. The
-    last is an output past its sum bound, which at scale 1/1 is past the
-    scaled bound too.
+    so that a network refused twice over is refused for another reason: l2's
+    width and the scale have a case both of them refuse, and so does each
+    adjacent pair of `to_bytes`'s checks from the scale on. The last is an
+    output past its sum bound, which at scale 1/1 is past the scaled bound
+    too.
 
     Sabotage: checking the scale before the widths turned this red; so did
     checking the feature transformer before the scale, the first hidden layer

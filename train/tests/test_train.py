@@ -34,8 +34,8 @@ def run(*args) -> subprocess.CompletedProcess:
 
 
 def arguments(shard: Path, out: Path) -> list[str]:
-    """A small run on `shard` into `out`, every record kept and the score the
-    whole target."""
+    """A small run on `shard` into `out`, positions in check and captures
+    kept and the score the whole target."""
     l1, l2, l3 = SHAPE
     return [
         *("--shards", str(shard), "--out", str(out)),
@@ -79,8 +79,8 @@ def test_the_target_weighs_the_score_by_lambda_and_the_result_by_the_rest():
 
 
 def test_training_lowers_the_loss_each_epoch_alike_each_run(small_shard):
-    """Catches training that does not descend, or that depends on anything
-    but its settings and its data: on the small shard each epoch's mean loss
+    """Catches training that does not descend, or that a second run in the
+    same process does not repeat: on the small shard each epoch's mean loss
     is below the one before, and a second run logs the same losses and
     makes the same network.
 
@@ -137,10 +137,11 @@ def test_an_epochs_loss_is_the_models_on_every_record_read_as_it_is(small_shard,
 def test_training_keeps_every_hidden_and_output_weight_inside_int8(small_shard):
     """Catches training leaving a hidden or output weight past what `int8`
     holds, which `quantize` refuses: at a learning rate that drives weights
-    past it, every layer's weights end inside it, and the model is taken.
+    past it, the hidden and output weights end inside it, and the model is
+    taken.
 
-    ⚠️ It can fail only if training reaches past `int8`, so every layer is
-    asserted to hold a weight at one of its ends.
+    ⚠️ It can fail only if training reaches past `int8`, so each hidden and
+    output layer is asserted to hold a weight at one of its ends.
 
     Sabotage: dropping the clip turned this red; so did clipping before the
     step rather than after it."""
@@ -157,7 +158,7 @@ def test_agreement_is_the_networks_distance_from_the_model_on_the_first_reads(
     """Catches the log's agreement measuring other positions, reading the
     model at another scale, or giving the mean as the largest: it is the
     mean and the largest distance between the network's centipawns and the
-    model's, over the first positions an epoch of the run reads.
+    model's, over the first positions the run's first epoch reads.
 
     ⚠️ Distances all alike would hide the two swapped, and every position
     read would hide which come first, so the distances are asserted to vary
@@ -189,7 +190,7 @@ def test_a_network_trained_to_one_score_evaluates_every_position_at_it(
     """Catches the target and the network file reading the score at different
     scales, or the score read from the other side: the engine evaluates every
     position of the small shard at the one score its network was trained to,
-    to within what quantizing moves it.
+    to within what training and quantizing leave.
 
     ⚠️ A sign lost for one side shows only on that side's moves, so the shard
     is asserted to hold both sides'.
@@ -283,12 +284,11 @@ def test_the_command_line_refuses_to_overwrite_a_run(constant):
         (("--lambda", "1.5"), "--lambda must be 0 to 1"),
     ],
 )
-def test_the_command_line_refuses_settings_it_cannot_train_with(
+def test_the_command_line_refuses_settings_out_of_range(
     small_shard, tmp_path, capsys, change, reason
 ):
-    """Catches a setting the engine's loader or training cannot take going
-    through to a run: each is refused before the run starts, with its
-    reason.
+    """Catches an out-of-range setting going through to a run: each is
+    refused before the run starts, with its reason.
 
     Sabotage: checking `--l2` against the feature transformer's limit turned
     its case red; so did leaving `--l3` or `--batch` unchecked, taking an
@@ -308,7 +308,8 @@ def test_the_command_line_refuses_a_filter_that_keeps_nothing(small_shard, tmp_p
     before it trains.
 
     Sabotage: training on no records turned this red; so did ignoring
-    `--max-score`, and making the output directory before the checks."""
+    `--max-score`, and making the output directory before reading the
+    shards."""
     args = arguments(small_shard, tmp_path / "run") + ["--max-score", "-1"]
     with pytest.raises(SystemExit, match="the filter keeps no record"):
         main(args)

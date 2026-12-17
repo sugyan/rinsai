@@ -134,9 +134,9 @@ def random_network(seed: int, l1: int, l2: int, l3: int):
 
 def spread_model(seed: int, l1: int, l2: int, l3: int):
     """A float model that the integer network reaches exactly: `quantize`
-    rounds none of its values, and each hidden weight is -1, 0 or 1, so every
-    hidden sum is a whole number of activation steps. On real positions each
-    layer's activations reach both ends of its clip and mostly lie inside."""
+    rounds none of its values, each hidden weight is -1, 0 or 1, and each
+    hidden bias is a whole number of activation steps, so every hidden sum is
+    too."""
     import torch
 
     from rinsai_train.model import SUM_SCALE, WEIGHT_SCALE, Model

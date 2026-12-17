@@ -15,7 +15,8 @@ EVERY = Filter(in_check=False, capture=False, max_score=MATE)
 @pytest.fixture
 def parts(small_shard: Path, tmp_path: Path) -> list[Path]:
     """The small shard in two files, each record's score rewritten to its
-    position in the shard, so that a row names the record it came from."""
+    position in the small shard, so that a row names the record it came
+    from."""
     raw = read_shard(small_shard).copy()
     raw[:, 0:2] = np.arange(len(raw), dtype="<i2")[:, None].view(np.uint8)
     paths = [tmp_path / "first.bin", tmp_path / "second.bin"]
@@ -34,7 +35,7 @@ def test_each_filter_skips_exactly_the_records_it_names(small_records):
     """Catches a filter skipping a record it does not name, or keeping one it
     does: each alone keeps exactly the records without its property, the
     score's limit itself kept on both sides of zero, and the default skips
-    all three, with the evaluations' edge as its limit.
+    all three.
 
     ⚠️ A property the small shard's records all have or all lack could not
     tell, so each is asserted to split them, and the default's each to skip
@@ -42,7 +43,7 @@ def test_each_filter_skips_exactly_the_records_it_names(small_records):
 
     Sabotage: keeping the score's sign turned this red; so did skipping the
     limit itself, ignoring either flag, inverting the in-check one, and a
-    default that keeps positions in check, captures, or scores past the
+    default that keeps positions in check, captures, or every score past the
     evaluations."""
     score = small_records.score.astype(np.int32)
     limit = int(np.sort(np.abs(score))[len(score) // 2])
@@ -75,10 +76,11 @@ def test_an_epoch_reads_each_kept_record_once_as_it_is(small_records, parts, mon
 
     Sabotage: numbering the kept records without their chunk's start turned
     this red; so did leaving out their shard's start, ignoring the filter,
-    leaving each chunk's last record out, dropping the last batch, taking a
-    batch of 0, reading every row from the first shard, finding a row's
-    shard from the left, taking White's view as Black's, the side to move as
-    the result, and the scores or the results a row late."""
+    leaving each full chunk's last record out, dropping the last batch,
+    taking a batch of 0, reading every row from the first shard, finding a
+    row's shard from the left, filling White's view with Black's or the side
+    to move with the result, and taking the scores or the results a row
+    late."""
     monkeypatch.setattr(data, "CHUNK", 100)
     assert all(len(read_shard(path)) > data.CHUNK for path in parts)
     shards = Shards(parts, Filter(in_check=True, capture=False, max_score=MATE))
@@ -99,10 +101,10 @@ def test_an_epoch_reads_each_kept_record_once_as_it_is(small_records, parts, mon
         next(shards.batches(seed=1, epoch=0, size=0))
 
 
-def test_an_epochs_order_is_drawn_from_its_seed_and_epoch_alone(parts):
-    """Catches an order that depends on anything but the seed and the epoch,
-    or that one of them does not move: the same pair reads in the same order
-    from a fresh `Shards`, and another epoch or another seed in another.
+def test_an_epochs_order_is_drawn_from_its_seed_and_epoch(parts):
+    """Catches an order that the same seed and epoch do not repeat, or that
+    one of them does not move: the same pair reads in the same order from a
+    fresh `Shards`, and another epoch or another seed in another.
 
     Sabotage: drawing the order from the seed alone turned this red; so did
     drawing it from numpy's global generator, and not shuffling."""
@@ -128,9 +130,9 @@ def test_a_batch_draws_from_across_every_shard(parts):
 
 
 def test_shards_refuse_a_record_decode_refuses_naming_its_shard(parts):
-    """Catches `Shards` taking a shard it has not checked whole, or refusing
-    one without naming it: a score past the mates in the second shard's last
-    record is refused, for that shard.
+    """Catches `Shards` taking a shard whose last record `decode` refuses, or
+    refusing one without naming it: a score past the mates in the second
+    shard's last record is refused, for that shard.
 
     Sabotage: skipping a chunk that fails to decode turned this red; so did
     refusing without the path."""

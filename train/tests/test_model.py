@@ -91,14 +91,16 @@ def test_the_engine_evaluates_a_quantized_model_as_the_model_does(
 
 
 def test_quantize_rounds_each_value_to_its_nearest_step():
-    """Catches `quantize` storing a block at another scale, or truncating or
-    flooring rather than rounding: in every block, values a little either side
-    of halfway between two whole numbers of steps, on both sides of zero, are
-    stored as the nearer, and the header holds the scale.
+    """Catches `quantize` storing a block other than the output bias at
+    another scale, or truncating or flooring rather than rounding: in every
+    block but the output bias, values a little either side of halfway between
+    two whole numbers of steps, on both sides of zero, are stored as the
+    nearer; so is the output bias's one value, a little past halfway; and the
+    header holds the scale.
 
     ⚠️ Nearer zero, a scale one part in `ACTIVATION_MAX` off would round them
     as this one does, so they are asserted to be far enough out that it does
-    not.
+    not; a scale one part above rounds the output bias's value alike.
 
     Sabotage: storing the feature transformer's weights at 128 a unit turned
     this red; so did its bias at 128, each hidden and output weight block at
@@ -146,7 +148,7 @@ def test_quantize_refuses_a_value_its_type_cannot_hold(block, unit, taken, refus
     either end of its type is taken, and one that rounds one past either end
     is refused, naming its block.
 
-    Sabotage: saturating rather than refusing turned every block red; so did
+    Sabotage: saturating rather than refusing turned every case red; so did
     refusing a value at its type's top, and one at its bottom. Rounding in
     single precision turned the bias red."""
 
@@ -191,8 +193,8 @@ def test_clip_brings_every_hidden_and_output_weight_into_int8():
 
 def test_a_position_and_its_mirror_evaluate_alike(small_records):
     """Catches the model reading Black's view and White's unlike each other,
-    or ordering the halves by anything but whose move it is: every position
-    of the small shard evaluates as its mirror does.
+    or ordering the halves by colour: every position of the small shard
+    evaluates as its mirror does.
 
     ⚠️ It can fail only on a model that tells the positions apart, so most of
     their evaluations are asserted to differ, and the mirror is asserted to
@@ -219,8 +221,8 @@ def test_the_side_to_move_half_is_read_first():
     heavily as the back, and only Black's view has an input with a nonzero
     column, so the layer reads twice as much with Black to move.
 
-    Sabotage: swapping the halves turned this red, and the mirror test stayed
-    green; ordering them by colour turned this red too."""
+    Sabotage: swapping the halves turned this red; so did ordering them by
+    colour."""
     model = Model(1, 1, 1).double()
     with torch.no_grad():
         model.ft.weight.zero_()

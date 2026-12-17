@@ -2,8 +2,7 @@
 into the network `rinsai_train.network` writes.
 
 An activation here runs from 0.0 to 1.0 where the file's runs from 0 to
-`ACTIVATION_MAX`, and the output is a logit: the file's scale says how many
-centipawns one unit of it is.
+`ACTIVATION_MAX`, and the output is a logit.
 """
 
 from dataclasses import dataclass
@@ -24,7 +23,7 @@ WEIGHT_MAX = np.iinfo(np.int8).max / WEIGHT_SCALE
 @dataclass
 class Layers:
     """One forward pass, with what each layer reached, as
-    `rinsai_train.network.Forward` holds it but from 0.0 to 1.0."""
+    `rinsai_train.network.Forward` holds it but in this module's units."""
 
     input: torch.Tensor
     """(n, 2 * l1): the clipped accumulator, the side to move's half first."""
@@ -72,11 +71,8 @@ class Model(nn.Module):
 
     @torch.no_grad()
     def clip_(self) -> None:
-        """Clamps every hidden and output weight to what `int8` holds at the
-        file's scale, so that `quantize` takes them.
-
-        ⚠️ Training calls it after every step: a weight left outside is one
-        `quantize` refuses."""
+        """Clamps every hidden and output weight to what `int8` holds at
+        `WEIGHT_SCALE` a unit, so that `quantize` takes them."""
         for layer in (self.h1, self.h2, self.out):
             layer.weight.clamp_(WEIGHT_MIN, WEIGHT_MAX)
 

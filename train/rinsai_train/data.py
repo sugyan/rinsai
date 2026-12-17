@@ -45,12 +45,11 @@ class Batch:
     white: torch.Tensor
     """int32 (n, MAX_ACTIVE): the active inputs in White's view."""
     side_to_move: torch.Tensor
-    """uint8 (n,): 0 for Black, 1 for White."""
+    """uint8 (n,): as `Records.side_to_move`."""
     score: torch.Tensor
-    """int16 (n,): the stored score, from the side to move."""
+    """int16 (n,): as `Records.score`."""
     result: torch.Tensor
-    """uint8 (n,): the game's result for the side to move, 0 loss, 1 draw,
-    2 win."""
+    """uint8 (n,): as `Records.result`."""
 
     def __len__(self) -> int:
         return len(self.score)
