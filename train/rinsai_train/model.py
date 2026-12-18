@@ -11,13 +11,17 @@ import numpy as np
 import torch
 from torch import nn
 
-from rinsai_train.features import INPUT_DIM
-from rinsai_train.network import ACTIVATION_MAX, WEIGHT_SHIFT, Network
+from rinsai_train.features import INPUT_DIM, MAX_ACTIVE
+from rinsai_train.network import ACTIVATION_MAX, I16_MAX, WEIGHT_SHIFT, Network
 
 WEIGHT_SCALE = 1 << WEIGHT_SHIFT
 SUM_SCALE = ACTIVATION_MAX * WEIGHT_SCALE
 WEIGHT_MIN = np.iinfo(np.int8).min / WEIGHT_SCALE
 WEIGHT_MAX = np.iinfo(np.int8).max / WEIGHT_SCALE
+# The most a feature transformer output's |bias| + `MAX_ACTIVE` × its widest
+# |weight| may reach for the loader's accumulator bound to hold however
+# `quantize` rounds them, each by up to half a step.
+ACCUMULATOR_MAX = (I16_MAX - (1 + MAX_ACTIVE) / 2) / ACTIVATION_MAX
 
 
 @dataclass
@@ -36,8 +40,7 @@ class Layers:
 
 
 class Model(nn.Module):
-    """HalfKP into `l1` per view, then `l2`, `l3` and one output, each hidden
-    activation clipped to 0.0 to 1.0, as the engine's network is."""
+    """HalfKP into `l1` per view, then `l2`, `l3` and one output."""
 
     def __init__(self, l1: int, l2: int, l3: int):
         super().__init__()
@@ -72,18 +75,25 @@ class Model(nn.Module):
     @torch.no_grad()
     def clip_(self) -> None:
         """Clamps every hidden and output weight to what `int8` holds at
-        `WEIGHT_SCALE` a unit, so that `quantize` takes them."""
+        `WEIGHT_SCALE` a unit, and each feature transformer output's bias, then
+        its weights, to within `ACCUMULATOR_MAX`, so that `quantize` and the
+        loader take them."""
         for layer in (self.h1, self.h2, self.out):
             layer.weight.clamp_(WEIGHT_MIN, WEIGHT_MAX)
+        bias = self.ft_bias.clamp_(-ACCUMULATOR_MAX, ACCUMULATOR_MAX)
+        widest = (ACCUMULATOR_MAX - bias.abs()) / MAX_ACTIVE
+        self.ft.weight.clamp_(-widest, widest)
 
 
 def quantize(model: Model, scale: int) -> Network:
     """`model` as the file stores it, each value rounded to its nearest step,
-    with `scale` centipawns per unit of logit. Refuses a value that rounds
-    past its type, rather than saturating it."""
+    with `scale` centipawns per unit of logit. Refuses a value that is not
+    finite or rounds past its type, rather than converting it."""
 
     def fixed(name: str, values: torch.Tensor, steps: int, dtype) -> np.ndarray:
         rounded = torch.round(values.detach().cpu().double() * steps).numpy()
+        if not np.isfinite(rounded).all():
+            raise ValueError(f"{name}: {(~np.isfinite(rounded)).sum()} not finite")
         info = np.iinfo(dtype)
         outside = (rounded < info.min) | (rounded > info.max)
         if outside.any():

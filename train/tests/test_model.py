@@ -1,12 +1,13 @@
+import math
 from dataclasses import replace
 
 import numpy as np
 import pytest
 import torch
 
-from rinsai_train.features import halfkp
-from rinsai_train.model import SUM_SCALE, WEIGHT_SCALE, Model, quantize
-from rinsai_train.network import ACTIVATION_MAX, I32_MAX, forward
+from rinsai_train.features import MAX_ACTIVE, halfkp
+from rinsai_train.model import ACCUMULATOR_MAX, SUM_SCALE, WEIGHT_SCALE, Model, quantize
+from rinsai_train.network import ACTIVATION_MAX, I16_MAX, I32_MAX, forward
 from rinsai_train.records import Records
 from tests.support import evaluate, spread_model
 
@@ -174,11 +175,11 @@ def test_quantize_refuses_a_value_its_type_cannot_hold(block, unit, taken, refus
 def test_clip_brings_every_hidden_and_output_weight_into_int8():
     """Catches `clip_` missing a layer or clamping short of `int8`'s ends:
     after it, weights of ±3 quantize to `int8`'s two ends, and a feature
-    transformer weight, which `int16` holds, is left as it was.
+    transformer weight inside the accumulator bound is left as it was.
 
     Sabotage: leaving any one of the three layers out of `clip_` turned this
-    red; so did clamping the feature transformer's weights too, and clamping
-    one step short of either end."""
+    red; so did clamping the feature transformer's weights to `int8`'s range
+    too, and clamping one step short of either end."""
     model = Model(2, 2, 2).double()
     with torch.no_grad():
         for layer in (model.h1, model.h2, model.out):
@@ -189,6 +190,62 @@ def test_clip_brings_every_hidden_and_output_weight_into_int8():
     for weights in (network.h1_weights, network.h2_weights, network.out_weights[None, :]):
         np.testing.assert_array_equal(weights[0, :2], [127, -128])
     assert network.ft_weights[0, 0] == 3 * ACTIVATION_MAX
+
+
+def test_clip_keeps_the_feature_transformer_inside_the_loaders_bound():
+    """Catches `clip_` leaving a feature transformer output past the loader's
+    accumulator bound: outputs past it by their bias alone, by one wide
+    weight, or by every weight end where |bias| + `MAX_ACTIVE` × the widest
+    |weight| stays within `I16_MAX` however `quantize` rounds them, and within
+    one of it, and `to_bytes` takes the network; an output inside the bound is
+    left as it was.
+
+    ⚠️ Leaving the bias unclamped, or clamping it after the weights, shows
+    only on a bias past the bound by itself, so output 0's is asserted to be.
+
+    Sabotage: leaving the feature transformer out of `clip_` turned this
+    red; so did leaving its bias unclamped, sharing what the bias leaves
+    among one input fewer, or one more, than a set holds, dropping the
+    rounding margin or keeping the bias's half step alone, clamping every
+    output's weights as narrowly as the narrowest output's, and clamping
+    the weights from the bias before clamping the bias."""
+    model = Model(4, 1, 1)
+    with torch.no_grad():
+        model.ft.weight.zero_()
+        model.ft_bias.copy_(torch.tensor([300.0, -100.0, 0.0, 1.0]))
+        model.ft.weight[:, 0] = 1.0
+        model.ft.weight[7, 1] = -10.0
+        model.ft.weight[:, 2] = 10.0
+        model.ft.weight[3, 3] = 3.0
+    assert model.ft_bias[0] > ACCUMULATOR_MAX
+    model.clip_()
+    bias = model.ft_bias.double().abs()
+    widest = model.ft.weight.double().abs().max(dim=0).values
+    rounded_up = ACTIVATION_MAX * bias + 0.5 + MAX_ACTIVE * (ACTIVATION_MAX * widest + 0.5)
+    assert (rounded_up < I16_MAX + 1).all()
+    assert (rounded_up[:3] > I16_MAX - 1).all()
+    assert model.ft_bias[3] == 1.0 and model.ft.weight[3, 3] == 3.0
+    quantize(model, SCALE).to_bytes()
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("block", ["ft_weights", "h1_weights", "h2_bias", "out_bias"])
+def test_quantize_refuses_a_value_that_is_not_finite(block, value):
+    """Catches `quantize` converting a value that is not finite: a NaN or an
+    infinity is refused, naming its block.
+
+    Sabotage: dropping the check turned every case red."""
+    model = Model(2, 2, 2)
+    parameter = {
+        "ft_weights": model.ft.weight,
+        "h1_weights": model.h1.weight,
+        "h2_bias": model.h2.bias,
+        "out_bias": model.out.bias,
+    }[block]
+    with torch.no_grad():
+        parameter.view(-1)[0] = value
+    with pytest.raises(ValueError, match=f"^{block}: 1 not finite$"):
+        quantize(model, SCALE)
 
 
 def test_a_position_and_its_mirror_evaluate_alike(small_records):

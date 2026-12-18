@@ -87,7 +87,10 @@ class Network:
         if numerator <= 0 or denominator <= 0:
             return f"scale {numerator}/{denominator}: both must be positive"
 
-        widest = np.abs(self.ft_weights.astype(np.int64)).max(axis=0)
+        weights = self.ft_weights
+        widest = np.maximum(
+            weights.max(axis=0).astype(np.int64), -weights.min(axis=0).astype(np.int64)
+        )
         over = np.abs(self.ft_bias.astype(np.int64)) + MAX_ACTIVE * widest > I16_MAX
         if over.any():
             return (

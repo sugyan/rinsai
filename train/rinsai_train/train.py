@@ -12,6 +12,7 @@ float model's.
 import argparse
 import hashlib
 import json
+import math
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -22,7 +23,7 @@ import torch
 from torch.nn import functional
 
 from rinsai_train.data import Filter, Shards
-from rinsai_train.model import Model, quantize
+from rinsai_train.model import SUM_SCALE, Model, quantize
 from rinsai_train.network import MAX_HIDDEN, MAX_L1, Network, forward
 from rinsai_train.records import EVALUATION_MAX
 
@@ -44,9 +45,7 @@ class Config:
     lr: float
     seed: int
     scale: int
-    """Centipawns per unit of logit, in the target and in the network file."""
     lam: float
-    """The score's share of the target; the result has the rest."""
     device: str
 
 
@@ -122,15 +121,24 @@ def main(argv: list[str] | None = None) -> None:
     for name, most in (("l1", MAX_L1), ("l2", MAX_HIDDEN), ("l3", MAX_HIDDEN)):
         if not 1 <= getattr(args, name) <= most:
             parser.error(f"--{name} must be 1 to {most}")
-    for name in ("batch", "epochs", "scale"):
+    for name in ("batch", "epochs"):
         if getattr(args, name) < 1:
             parser.error(f"--{name} must be positive")
-    if args.lr <= 0:
-        parser.error("--lr must be positive")
-    if args.seed < 0:
-        parser.error("--seed must not be negative")
+    if not 0 < args.lr < math.inf:
+        parser.error("--lr must be positive and finite")
+    if not 0 <= args.seed < 2**64:
+        parser.error(f"--seed must be 0 to {2**64 - 1}")
+    # Up to `SUM_SCALE` the output's sum bound keeps it within the scaled
+    # bound, which `to_bytes` would otherwise find only after training.
+    if not 1 <= args.scale <= SUM_SCALE:
+        parser.error(f"--scale must be 1 to {SUM_SCALE}")
     if not 0 <= args.lam <= 1:
         parser.error("--lambda must be 0 to 1")
+    try:
+        torch.zeros(1, device=args.device).item()
+    except (RuntimeError, AssertionError, ImportError) as error:
+        reason = str(error).partition("\n")[0]
+        parser.error(f"--device {args.device}: {reason}")
     held = [name for name in OUTPUTS if (args.out / name).exists()]
     if held:
         parser.error(f"{args.out} already holds {', '.join(held)}")
@@ -160,6 +168,10 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("train: the filter keeps no record")
 
     args.out.mkdir(parents=True, exist_ok=True)
+    try:
+        (args.out / "log.jsonl").touch(exist_ok=False)
+    except FileExistsError:
+        parser.error(f"another run started into {args.out}")
     with open(args.out / "log.jsonl", "w") as file:
 
         def log(entry: dict) -> None:

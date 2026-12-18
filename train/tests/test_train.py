@@ -14,7 +14,7 @@ from torch.nn import functional
 from rinsai_train import train as trainer
 from rinsai_train.data import Filter, Shards
 from rinsai_train.features import halfkp
-from rinsai_train.model import WEIGHT_MAX, WEIGHT_MIN, Model, quantize
+from rinsai_train.model import SUM_SCALE, WEIGHT_MAX, WEIGHT_MIN, Model, quantize
 from rinsai_train.network import forward
 from rinsai_train.records import MATE, read_shard
 from rinsai_train.train import OUTPUTS, Config, agreement, main, target, train
@@ -258,9 +258,10 @@ def test_the_engine_searches_with_the_trained_network(constant):
     assert "total" in done.stdout
 
 
-def test_the_command_line_refuses_to_overwrite_a_run(constant):
+def test_the_command_line_refuses_to_overwrite_a_run(constant, tmp_path, capsys):
     """Catches a second run into a directory overwriting the first's
-    outputs: it is refused before it trains, and the outputs are as they
+    outputs: one into the first run's directory, or into one holding its
+    network alone, is refused before it trains, and the outputs are as they
     were.
 
     Sabotage: dropping the check turned this red."""
@@ -268,6 +269,44 @@ def test_the_command_line_refuses_to_overwrite_a_run(constant):
     done = run(*arguments(constant.parent / "shard.bin", constant))
     assert done.returncode == 2 and "already holds" in done.stderr
     assert {name: (constant / name).read_bytes() for name in OUTPUTS} == before
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    (alone / "network.nnue").write_bytes(before["network.nnue"])
+    with pytest.raises(SystemExit) as refused:
+        main(arguments(constant.parent / "shard.bin", alone))
+    assert refused.value.code == 2
+    assert f"{alone} already holds network.nnue" in capsys.readouterr().err
+    assert [path.name for path in alone.iterdir()] == ["network.nnue"]
+    assert (alone / "network.nnue").read_bytes() == before["network.nnue"]
+
+
+def test_the_command_line_refuses_a_log_another_run_makes_meanwhile(
+    small_shard, tmp_path, monkeypatch, capsys
+):
+    """Catches two runs into one directory both passing the overwrite check
+    and writing over each other: a log another run makes while this one
+    reads its shards is refused, and left as it was.
+
+    ⚠️ The log is made after the overwrite check, while the shards are read,
+    so the refusal asserted is the exclusive create's, by its own message.
+
+    Sabotage: opening the log for writing without first creating it
+    exclusively turned this red; so did creating it with `exist_ok=True`, and
+    checking for outputs after reading the shards."""
+    out = tmp_path / "run"
+
+    def meanwhile(paths, keep) -> Shards:
+        out.mkdir()
+        (out / "log.jsonl").write_text("another run\n")
+        return Shards(paths, keep)
+
+    monkeypatch.setattr(trainer, "Shards", meanwhile)
+    with pytest.raises(SystemExit) as refused:
+        main(arguments(small_shard, out))
+    assert refused.value.code == 2
+    assert f"another run started into {out}" in capsys.readouterr().err
+    assert [path.name for path in out.iterdir()] == ["log.jsonl"]
+    assert (out / "log.jsonl").read_text() == "another run\n"
 
 
 @pytest.mark.parametrize(
@@ -278,24 +317,42 @@ def test_the_command_line_refuses_to_overwrite_a_run(constant):
         (("--l3", "0"), "--l3 must be 1 to 128"),
         (("--batch", "0"), "--batch must be positive"),
         (("--epochs", "0"), "--epochs must be positive"),
-        (("--lr", "0"), "--lr must be positive"),
-        (("--scale", "0"), "--scale must be positive"),
-        (("--seed", "-1"), "--seed must not be negative"),
+        (("--lr", "0"), "--lr must be positive and finite"),
+        (("--lr", "nan"), "--lr must be positive and finite"),
+        (("--lr", "inf"), "--lr must be positive and finite"),
+        (("--scale", "0"), f"--scale must be 1 to {SUM_SCALE}"),
+        (("--scale", str(SUM_SCALE + 1)), f"--scale must be 1 to {SUM_SCALE}"),
+        (("--seed", "-1"), f"--seed must be 0 to {2**64 - 1}"),
+        (("--seed", str(2**64)), f"--seed must be 0 to {2**64 - 1}"),
         (("--lambda", "1.5"), "--lambda must be 0 to 1"),
+        (("--lambda", "-0.5"), "--lambda must be 0 to 1"),
+        (("--device", "cdua"), "--device cdua: "),
+        (("--device", "cuda:99"), "--device cuda:99: "),
+        (("--device", "meta"), "--device meta: "),
+        (("--device", "hpu"), "--device hpu: "),
     ],
 )
-def test_the_command_line_refuses_settings_out_of_range(
+def test_the_command_line_refuses_a_setting_it_cannot_run_with(
     small_shard, tmp_path, capsys, change, reason
 ):
-    """Catches an out-of-range setting going through to a run: each is
+    """Catches a setting the run cannot use going through to it: each is
     refused before the run starts, with its reason.
 
     Sabotage: checking `--l2` against the feature transformer's limit turned
     its case red; so did leaving `--l3` or `--batch` unchecked, taking an
-    `--lr` of 0 or a `--seed` of -1, and dropping λ's upper bound."""
+    `--lr` of 0, a `--seed` of -1 or a `--scale` of 0, dropping the upper
+    bound of `--lr`, `--seed`, `--scale` or λ, or λ's lower bound, and taking
+    `--scale` up to i32. Checking `--lr` as `<= 0` turned its NaN and
+    infinity cases red; dropping the device probe, all four device cases;
+    probing without reading the tensor back, the meta case; catching
+    `RuntimeError` alone, the cuda:99 and hpu cases; leaving `AssertionError`
+    uncaught, the cuda:99 case; and leaving `ImportError` uncaught, the hpu
+    case."""
     args = arguments(small_shard, tmp_path / "run")
-    flag = args.index(change[0])
-    args[flag + 1] = change[1]
+    if change[0] in args:
+        args[args.index(change[0]) + 1] = change[1]
+    else:
+        args += change
     with pytest.raises(SystemExit) as refused:
         main(args)
     assert refused.value.code == 2

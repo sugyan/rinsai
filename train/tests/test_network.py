@@ -1,3 +1,4 @@
+import tracemalloc
 from dataclasses import replace
 from pathlib import Path
 
@@ -108,6 +109,32 @@ def test_to_bytes_refuses_rather_than_converts():
         replace(network, out_bias=0.5).to_bytes()
 
 
+def test_to_bytes_checks_the_feature_transformer_in_place():
+    """Catches `to_bytes` copying the feature transformer into a wider type
+    to check its bound: the most memory it holds at once stays under three
+    times the file.
+
+    ⚠️ A copy shows only beside a block that is most of the file, so the
+    feature transformer is asserted to be.
+
+    Sabotage: taking the widest weight from the block widened to int64
+    turned this red."""
+    network = random_network(1, 8, 4, 4)
+    started = not tracemalloc.is_tracing()
+    if started:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        held, _ = tracemalloc.get_traced_memory()
+        written = network.to_bytes()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if started:
+            tracemalloc.stop()
+    assert network.ft_weights.nbytes > len(written) / 2
+    assert peak - held < 3 * len(written)
+
+
 def test_forward_refuses_an_input_the_engine_has_no_column_for():
     """Catches an input outside `0..INPUT_DIM`, in either view, let through:
     numpy reads -1, the features module's "no input", as the last input.
@@ -127,12 +154,13 @@ def test_the_accumulator_bound_is_the_engines(tmp_path):
     or refusing one it loads: a bias and a full set of the widest weight that
     reach `I16_MAX`, of either sign, load, one more on |bias| is refused by
     both, and one wide weight in the last input's column is refused under its
-    output.
+    output, as is a weight of -32768, which int16 cannot negate.
 
     Sabotage: leaving the bias out of the feature transformer's bound turned
     this red; so did taking the greatest weight rather than the widest,
     counting one input fewer than a set holds, taking the widest weight over
-    the other axis, and `to_bytes` not asking for a refusal at all."""
+    the other axis, negating the least weight in int16 or taking |weight| in
+    int16, and `to_bytes` not asking for a refusal at all."""
     path = tmp_path / "net"
     assert 11 + MAX_ACTIVE * 862 == I16_MAX
 
@@ -154,6 +182,12 @@ def test_the_accumulator_bound_is_the_engines(tmp_path):
 
     past = changed(zero(3, 1, 1), last_column)
     assert refusal(past, path) == f"feature transformer output 1: {ACCUMULATOR}"
+
+    def least(network: Network):
+        network.ft_weights[5, 0] = np.iinfo(np.int16).min
+
+    past = changed(zero(1, 1, 1), least)
+    assert refusal(past, path) == f"feature transformer output 0: {ACCUMULATOR}"
 
 
 def test_the_sum_bounds_are_the_engines(tmp_path):
