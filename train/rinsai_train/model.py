@@ -18,9 +18,6 @@ WEIGHT_SCALE = 1 << WEIGHT_SHIFT
 SUM_SCALE = ACTIVATION_MAX * WEIGHT_SCALE
 WEIGHT_MIN = np.iinfo(np.int8).min / WEIGHT_SCALE
 WEIGHT_MAX = np.iinfo(np.int8).max / WEIGHT_SCALE
-# The most a feature transformer output's |bias| + `MAX_ACTIVE` × its widest
-# |weight| may reach for the loader's accumulator bound to hold however
-# `quantize` rounds them, each by up to half a step.
 ACCUMULATOR_MAX = (I16_MAX - (1 + MAX_ACTIVE) / 2) / ACTIVATION_MAX
 
 
@@ -76,8 +73,7 @@ class Model(nn.Module):
     def clip_(self) -> None:
         """Clamps every hidden and output weight to what `int8` holds at
         `WEIGHT_SCALE` a unit, and each feature transformer output's bias, then
-        its weights, to within `ACCUMULATOR_MAX`, so that `quantize` and the
-        loader take them."""
+        its weights, so that `quantize` and the loader take them."""
         for layer in (self.h1, self.h2, self.out):
             layer.weight.clamp_(WEIGHT_MIN, WEIGHT_MAX)
         bias = self.ft_bias.clamp_(-ACCUMULATOR_MAX, ACCUMULATOR_MAX)

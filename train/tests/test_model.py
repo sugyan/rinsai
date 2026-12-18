@@ -196,9 +196,9 @@ def test_clip_keeps_the_feature_transformer_inside_the_loaders_bound():
     """Catches `clip_` leaving a feature transformer output past the loader's
     accumulator bound: outputs past it by their bias alone, by one wide
     weight, or by every weight end where |bias| + `MAX_ACTIVE` × the widest
-    |weight| stays within `I16_MAX` however `quantize` rounds them, and within
-    one of it, and `to_bytes` takes the network; an output inside the bound is
-    left as it was.
+    |weight| stays within `I16_MAX` however `quantize` rounds them, and
+    `to_bytes` takes the network; an output inside the bound is left as it
+    was.
 
     ⚠️ Leaving the bias unclamped, or clamping it after the weights, shows
     only on a bias past the bound by itself, so output 0's is asserted to be.
