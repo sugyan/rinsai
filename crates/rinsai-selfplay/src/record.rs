@@ -570,11 +570,14 @@ mod tests {
     }
 
     /// Catches any asymmetry between the two directions, on the positions
-    /// random play reaches — promotions, captures, hands of both colours,
-    /// checks — and every legal move's code in each.
+    /// random play reaches — promotions, captures, hands of both colours at
+    /// once, checks, each asserted reached — and every legal move's code in
+    /// each.
     #[test]
     fn random_play_round_trips_every_position_and_move() {
         let mut records = 0;
+        // Promotions, captures, both hands held, checks.
+        let mut reached = [0; 4];
         for game in 0..12 {
             let mut stream = game_stream(0xC0DE, game);
             let mut referee = rinsai_game::Game::startpos();
@@ -612,6 +615,15 @@ mod tests {
                     "re-encoding moved a byte"
                 );
                 records += 1;
+                let held = Color::all().map(|c| position.hand_of_a_player(c) != Hand::new());
+                for (count, seen) in reached.iter_mut().zip([
+                    matches!(mv, Move::Normal { promote: true, .. }),
+                    decoded.capture,
+                    held == [true, true],
+                    decoded.in_check,
+                ]) {
+                    *count += usize::from(seen);
+                }
 
                 referee.play(mv).expect("shunsai's move is legal");
                 search.push_move(mv).expect("its own move is legal");
@@ -621,6 +633,7 @@ mod tests {
             records > 1000,
             "too few positions to mean anything: {records}"
         );
+        assert!(reached.iter().all(|&n| n > 0), "{reached:?}");
     }
 
     /// Frozen bytes: any change to the layout moves them. The structural
