@@ -5,6 +5,7 @@ The format's only specification is the module doc of `rinsai-selfplay`'s
 refuses.
 """
 
+import mmap
 import os
 import stat
 from dataclasses import dataclass
@@ -26,6 +27,8 @@ SET = np.array([18, 4, 4, 4, 4, 2, 2])
 _HAND_KIND = np.array([-1, 0, 1, 2, 3, 4, 5, 6, -1, 0, 1, 2, 3, 5, 6, -1])
 
 MATE = 32000
+# The largest |score| that is centipawns.
+EVALUATION_MAX = 29999
 
 _OCCUPANCY = 5
 _PIECES = _OCCUPANCY + 81
@@ -69,7 +72,7 @@ class Records:
 
 def read_shard(path: str | os.PathLike) -> np.ndarray:
     """The records of the shard at `path`, a regular file, as uint8
-    (n, RECORD_BYTES)."""
+    (n, RECORD_BYTES), mapped without holding a file descriptor."""
     status = os.stat(path)
     if not stat.S_ISREG(status.st_mode):
         raise ValueError(f"{path}: not a regular file")
@@ -78,7 +81,9 @@ def read_shard(path: str | os.PathLike) -> np.ndarray:
         raise ValueError(f"{path}: {size} bytes is not a whole number of records")
     if size == 0:
         return np.zeros((0, RECORD_BYTES), dtype=np.uint8)
-    return np.memmap(path, dtype=np.uint8, mode="r").reshape(-1, RECORD_BYTES)
+    with open(path, "rb") as file:
+        mapped = mmap.mmap(file.fileno(), size, access=mmap.ACCESS_READ, trackfd=False)
+    return np.frombuffer(mapped, dtype=np.uint8).reshape(-1, RECORD_BYTES)
 
 
 def decode(raw: np.ndarray) -> Records:

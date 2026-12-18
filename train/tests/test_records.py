@@ -302,6 +302,23 @@ def test_a_shard_that_is_not_a_regular_file_is_refused(tmp_path: Path):
         read_shard(fifo)
 
 
+def test_a_read_shard_holds_no_file_descriptor(small_shard: Path):
+    """Catches a read shard holding its file open, which fails a run on more
+    shards than the process may open files: the process holds as many
+    descriptors after reading the shard eight times, keeping each, as
+    before.
+
+    ⚠️ An empty shard is not mapped at all, so the shard is asserted to hold
+    records.
+
+    Sabotage: mapping the shard with `np.memmap` turned this red; so did
+    leaving `mmap`'s `trackfd` on."""
+    before = len(os.listdir("/dev/fd"))
+    shards = [read_shard(small_shard) for _ in range(8)]
+    assert len(os.listdir("/dev/fd")) == before
+    assert all(len(shard) for shard in shards)
+
+
 def test_records_of_another_type_are_refused():
     """Catches a wider array converted, wrapping a value past 255 into a byte.
 

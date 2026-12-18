@@ -6,13 +6,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from rinsai_train.features import INPUT_DIM
+from rinsai_train.features import INPUT_DIM, MAX_ACTIVE
 
 MAGIC = b"RINSAINN"
 VERSION = 1
 HALFKP = 1
 ACTIVATION_MAX = 127
 WEIGHT_SHIFT = 6
+MAX_L1 = 2048
+MAX_HIDDEN = 128
+I16_MAX = 2**15 - 1
+I32_MAX = 2**31 - 1
 
 
 @dataclass
@@ -40,7 +44,17 @@ class Network:
     def to_bytes(self) -> bytes:
         """The file. Refuses an array of another type or shape, or an output
         bias that is not an integer, rather than converting it, which would
-        wrap or truncate a value silently."""
+        wrap or truncate a value silently; and refuses a network the engine's
+        loader refuses, for the loader's reason in its words."""
+        file = self._file()
+        reason = self._refusal()
+        if reason is not None:
+            raise ValueError(reason)
+        return file
+
+    def _file(self) -> bytes:
+        """The file, without the loader's checks: `to_bytes`, and the tests
+        that hand the engine a network past them."""
         if not isinstance(self.out_bias, int | np.integer):
             raise TypeError(f"output bias {self.out_bias!r} is not an integer")
         l1, l2, l3 = len(self.ft_bias), len(self.h1_bias), len(self.h2_bias)
@@ -57,11 +71,53 @@ class Network:
         for i, (array, dtype, shape) in enumerate(blocks):
             if array.dtype != dtype or array.shape != shape:
                 raise ValueError(f"block {i} is {array.dtype} {array.shape}, not {shape}")
-        if min(self.scale) <= 0:
-            raise ValueError(f"scale {self.scale}: both terms must be positive")
         header = MAGIC + struct.pack("<6I2i", VERSION, HALFKP, INPUT_DIM, l1, l2, l3, *self.scale)
         little = (np.ascontiguousarray(a, np.dtype(t).newbyteorder("<")) for a, t, _ in blocks)
         return header + b"".join(array.tobytes() for array in little)
+
+    def _refusal(self) -> str | None:
+        """Why the engine's loader refuses this network, in its words, or None.
+        The checks run in the loader's order."""
+        widths = [("l1", len(self.ft_bias), MAX_L1)]
+        widths += [("l2", len(self.h1_bias), MAX_HIDDEN), ("l3", len(self.h2_bias), MAX_HIDDEN)]
+        for layer, size, most in widths:
+            if not 1 <= size <= most:
+                return f"{layer} is {size} wide; it must be 1 to {most}"
+        numerator, denominator = self.scale
+        if numerator <= 0 or denominator <= 0:
+            return f"scale {numerator}/{denominator}: both must be positive"
+
+        weights = self.ft_weights
+        widest = np.maximum(
+            weights.max(axis=0).astype(np.int64), -weights.min(axis=0).astype(np.int64)
+        )
+        over = np.abs(self.ft_bias.astype(np.int64)) + MAX_ACTIVE * widest > I16_MAX
+        if over.any():
+            return (
+                f"feature transformer output {over.argmax()}: "
+                f"|bias| + {MAX_ACTIVE} × the widest |weight| passes i16"
+            )
+
+        def reach(bias: np.ndarray, weights: np.ndarray) -> np.ndarray:
+            magnitude = np.abs(weights.astype(np.int64)).sum(axis=-1)
+            return np.abs(bias.astype(np.int64)) + ACTIVATION_MAX * magnitude
+
+        layers = [
+            ("first hidden layer", self.h1_bias, self.h1_weights),
+            ("second hidden layer", self.h2_bias, self.h2_weights),
+            ("output layer", np.array([self.out_bias]), self.out_weights[None, :]),
+        ]
+        for name, bias, weights in layers:
+            over = reach(bias, weights) > I32_MAX
+            if over.any():
+                return (
+                    f"{name} output {over.argmax()}: "
+                    f"|bias| + {ACTIVATION_MAX} × Σ|weight| passes i32"
+                )
+        raw = int(reach(np.array([self.out_bias]), self.out_weights[None, :])[0])
+        if raw * numerator // denominator > I32_MAX:
+            return "the output's bound passes i32 once scaled to centipawns"
+        return None
 
 
 @dataclass

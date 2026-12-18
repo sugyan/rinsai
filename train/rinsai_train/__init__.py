@@ -1,1 +1,1 @@
-"""rinsai's trainer: the Python side of the formats the engine defines."""
+"""rinsai's trainer: from self-play records to the engine's network file."""
