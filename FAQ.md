@@ -596,8 +596,7 @@ compressed shard would have to be expanded for anyway. So the generator writes
 plain shards, the external `zstd` compresses them for storage and transfer, and
 the manifest's SHA-256 is of the uncompressed bytes.
 
-**Reopens if** a zstd implementation under MIT or Apache-2.0 appears, or the
-trainer stops reading records in place.
+**Reopens if** the trainer stops reading records in place.
 
 ## Tooling
 

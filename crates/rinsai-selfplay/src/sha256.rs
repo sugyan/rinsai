@@ -141,6 +141,24 @@ pub(crate) fn hex(digest: &[u8; 32]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The digest [`hex`] spells as `text`, or `None` for any other text.
+pub(crate) fn from_hex(text: &str) -> Option<[u8; 32]> {
+    let digits = text.as_bytes();
+    if digits.len() != 64 {
+        return None;
+    }
+    let nibble = |digit: u8| match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    };
+    let mut digest = [0; 32];
+    for (byte, pair) in digest.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    }
+    Some(digest)
+}
+
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
     for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
@@ -208,6 +226,30 @@ mod tests {
             hex(&digest(b"")),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+    }
+
+    /// `from_hex` reads what `hex` writes and nothing else. The multi-byte
+    /// case is 64 bytes long, so only the digit check stands between it and
+    /// a slice through a character.
+    ///
+    /// Sabotage: taking upper-case digits too turned this red; so did reading
+    /// each pair through a `&str` slice, upper case still refused, with a
+    /// panic at the multi-byte case.
+    #[test]
+    fn from_hex_reads_only_what_hex_writes() {
+        let digest = digest(b"abc");
+        assert_eq!(from_hex(&hex(&digest)), Some(digest));
+        let multi_byte = format!("a\u{e9}{}", "a".repeat(61));
+        assert_eq!(multi_byte.len(), 64);
+        for text in [
+            hex(&digest).to_uppercase(),
+            hex(&digest)[1..].to_owned(),
+            format!("{}0", hex(&digest)),
+            format!("{}g", &hex(&digest)[1..]),
+            multi_byte,
+        ] {
+            assert_eq!(from_hex(&text), None, "{text:?}");
+        }
     }
 
     /// Catches a buffering bug at a block boundary: every split of a
