@@ -75,10 +75,11 @@ impl Player for EnginePlayer {
         self.searcher.new_game();
     }
 
-    /// The label is [`NegamaxSearcher::completed_score`]: ⚠️ never the score
-    /// of an iteration the budget stopped, which covers only some root moves.
-    /// None when the budget stopped depth 1; with no budget and no clock every
-    /// iteration finishes, so a missing label there is an error.
+    /// Plays and labels the deepest iteration that searched every root move,
+    /// [`NegamaxSearcher::completed`]: ⚠️ never one the budget stopped, whose
+    /// move and score cover only some root moves. A position whose depth 1
+    /// the budget stopped gets the search's answer and no label; a search that
+    /// finished no iteration otherwise is an error.
     fn answer(&mut self, game: &rinsai_search::Game) -> Result<Answer, String> {
         let job = SearchJob {
             id: 0,
@@ -93,13 +94,23 @@ impl Player for EnginePlayer {
         let best = self.searcher.search(&job, &SilentSink);
         self.nodes += self.searcher.nodes();
         Ok(match best {
-            BestMove::Play { mv, .. } => {
-                let score = self.searcher.completed_score();
-                if score.is_none() && self.budget.is_none() {
-                    return Err("a depth-limited search finished no iteration".to_owned());
+            BestMove::Play { mv, .. } => match self.searcher.completed() {
+                Some((mv, score)) => Answer::Play {
+                    mv,
+                    score: Some(score),
+                },
+                None if self
+                    .budget
+                    .is_some_and(|budget| self.searcher.nodes() >= budget) =>
+                {
+                    Answer::Play { mv, score: None }
                 }
-                Answer::Play { mv, score }
-            }
+                None => {
+                    return Err(
+                        "a search finished no iteration, and no budget stopped it".to_owned()
+                    );
+                }
+            },
             BestMove::Win => Answer::Declare,
             BestMove::Resign => Answer::NoMove,
         })
@@ -441,8 +452,8 @@ mod tests {
         "+R5S1l/5K1+S1/3+P1pg2/pp3s1gp/2+R1p3s/k2G1PPp1/7PP/1+bg6/5+n2L w BNL7P2nl 1";
 
     /// A budget that stops depth 1 still answers with a legal move, and with
-    /// no label; the same budget labels a position whose depth 1 finishes
-    /// inside it.
+    /// no label; a position whose depth 1 the same budget did not stop is
+    /// labelled.
     ///
     /// Sabotage, each alone: refusing a missing label under a budget too, and
     /// labelling it 0 cp, turned this red at the first answer; never labelling
@@ -455,13 +466,56 @@ mod tests {
         let Ok(Answer::Play { mv, score }) = answer else {
             panic!("{answer:?}");
         };
-        assert_eq!(score, None, "depth 1 finished inside the budget");
+        assert_eq!(score, None, "the budget did not stop depth 1");
         costly.play(mv).expect("a legal move");
 
         let answer = player.answer(&Board::startpos().search);
         assert!(
             matches!(answer, Ok(Answer::Play { score: Some(_), .. })),
             "{answer:?}"
+        );
+    }
+
+    /// A budget of 80 000 nodes stops an iteration here after it changed the
+    /// search's answer.
+    const CHANGED: &str = "l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1";
+
+    /// Under a budget that stops an iteration after it changed the search's
+    /// answer, the move played is the one the label scores: the finished
+    /// iteration's.
+    ///
+    /// ⚠️ **The budget is load-bearing**: the first assertion is what keeps
+    /// the fixture able to tell the two moves apart.
+    #[test]
+    fn a_budget_plays_the_move_its_label_scores() {
+        let limits = Limits {
+            depth: Some(6),
+            nodes: Some(80_000),
+            ..Limits::default()
+        };
+        let job = SearchJob {
+            id: 0,
+            game: board(CHANGED).search,
+            limits,
+            signals: Arc::new(SearchSignals::new()),
+        };
+        let mut searcher = NegamaxSearcher::with_hash_mb(1);
+        let BestMove::Play { mv: answer, .. } = searcher.search(&job, &SilentSink) else {
+            panic!("the fixture has legal moves");
+        };
+        let (finished, score) = searcher.completed().expect("an iteration finished");
+        assert_ne!(
+            answer, finished,
+            "the budget left the answer alone, so this proves nothing"
+        );
+
+        let mut player = EnginePlayer::new(6, limits.nodes, 1).expect("a table");
+        assert_eq!(
+            player.answer(&board(CHANGED).search),
+            Ok(Answer::Play {
+                mv: finished,
+                score: Some(score)
+            })
         );
     }
 

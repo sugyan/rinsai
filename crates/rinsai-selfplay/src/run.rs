@@ -1514,4 +1514,35 @@ mod tests {
             "53fa7cdf519dd3a527c7f16aab0f607e836d6b35be1948d31513154c9e7aaff3"
         );
     }
+
+    /// `a_small_shard_has_its_pinned_checksum` under a node budget, whose
+    /// stops that shard never reaches: where the budget stops each labelling
+    /// search decides these bytes too.
+    ///
+    /// ⚠️ Re-pin as that test says. The first assertion is what keeps the
+    /// fixture within the budget's reach.
+    #[test]
+    fn a_budgeted_shard_has_its_pinned_checksum() {
+        let shard = |label_nodes| {
+            let dir = Scratch::new("pinned-budget");
+            let config = GenConfig {
+                label_depth: 4,
+                label_nodes,
+                max_plies: 40,
+                ..tiny()
+            };
+            let manifest = run(&config, &options(&dir, 0..1, 1)).expect("generates");
+            sha256::hex(&manifest.shards[0].sha256)
+        };
+        let budgeted = shard(Some(3_000));
+        assert_ne!(
+            budgeted,
+            shard(None),
+            "the budget changed nothing, so this proves nothing"
+        );
+        assert_eq!(
+            budgeted,
+            "a510e293b17acb4c8c0f418d10dd707c802fbb589691ac48a26cd3f10885ad60"
+        );
+    }
 }

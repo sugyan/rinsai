@@ -123,8 +123,7 @@ def test_an_epochs_order_is_drawn_from_its_seed_and_epoch(parts):
     """Catches an order that the same seed and epoch do not repeat, that one
     of them does not move, or that the batch size moves: the same pair reads
     in the same order from a fresh `Shards`, at another batch size too, and
-    another epoch or another seed in another. `agreement` relies on the
-    batch size not moving it.
+    another epoch or another seed in another.
 
     Sabotage: drawing the order from the seed alone turned this red; so did
     drawing it from numpy's global generator, or from the batch size too,
@@ -195,9 +194,9 @@ def test_an_epoch_holds_one_more_index_of_four_bytes_a_record(small_shard, tmp_p
 
 
 def test_indices_are_four_bytes_wherever_four_hold_them():
-    """Catches `Shards` numbering records in four bytes past where they hold
-    every index, which would wrap silently: up to 2³² records are uint32, and
-    one more is int64.
+    """Catches numbering records in four bytes past where they hold every
+    index, which would wrap silently: up to 2³² records are uint32, and one
+    more is int64.
 
     Sabotage: uint32 at every count turned this red; so did switching to
     int64 a record early, and a record late."""

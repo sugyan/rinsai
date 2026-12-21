@@ -10,9 +10,7 @@ pub struct GenConfig {
     pub name: String,
     /// The deepest iteration of every labelling search.
     pub label_depth: u32,
-    /// The node budget of every labelling search, if it has one. A position
-    /// whose search the budget stops inside depth 1 is played but not
-    /// recorded.
+    /// The node budget of every labelling search, if it has one.
     pub label_nodes: Option<u64>,
     /// The transposition table, in MiB.
     pub hash_mb: usize,
