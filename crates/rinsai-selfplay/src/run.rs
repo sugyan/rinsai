@@ -1515,34 +1515,38 @@ mod tests {
         );
     }
 
-    /// `a_small_shard_has_its_pinned_checksum` under a node budget, whose
-    /// stops that shard never reaches: where the budget stops each labelling
-    /// search decides these bytes too.
+    /// The same pin under a node budget, which the unbudgeted shard never
+    /// reaches: where the budget stops each labelling search decides these
+    /// bytes too.
     ///
-    /// ⚠️ Re-pin as that test says. The first assertion is what keeps the
-    /// fixture within the budget's reach.
+    /// ⚠️ Re-pin as `a_small_shard_has_its_pinned_checksum` says. The first
+    /// assertion is what keeps the fixture within the budget's reach.
+    ///
+    /// Sabotage, each alone: polling every 1000 nodes rather than 1024, and
+    /// playing the search's answer with the finished iteration's label,
+    /// turned this red.
     #[test]
     fn a_budgeted_shard_has_its_pinned_checksum() {
         let shard = |label_nodes| {
             let dir = Scratch::new("pinned-budget");
             let config = GenConfig {
-                label_depth: 4,
-                label_nodes,
+                label_depth: 6,
+                label_nodes: Some(label_nodes),
                 max_plies: 40,
                 ..tiny()
             };
             let manifest = run(&config, &options(&dir, 0..1, 1)).expect("generates");
             sha256::hex(&manifest.shards[0].sha256)
         };
-        let budgeted = shard(Some(3_000));
+        let budgeted = shard(10_000);
         assert_ne!(
             budgeted,
-            shard(None),
-            "the budget changed nothing, so this proves nothing"
+            shard(20_000),
+            "a larger budget changes nothing, so this one is out of the shard's reach"
         );
         assert_eq!(
             budgeted,
-            "a510e293b17acb4c8c0f418d10dd707c802fbb589691ac48a26cd3f10885ad60"
+            "90126cc1093e8e90ba70f82d23db345d6f9316a7a40e27895722b85a6e4f5711"
         );
     }
 }

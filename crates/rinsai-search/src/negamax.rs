@@ -2031,6 +2031,12 @@ mod tests {
     ///
     /// ⚠️ **The cap is load-bearing**: the first three assertions are what
     /// keep the fixture able to tell the two lines apart.
+    ///
+    /// Sabotage, each alone: assigning `completed` outside the
+    /// `if !self.stopped` guard turned this red, reporting the interrupted
+    /// line's 3i5g+ at -355 where the finished line read 3i4h+ at -455;
+    /// replacing its move with the search's answer once the search ended, with
+    /// 3i5g+ at -455.
     #[test]
     fn completed_is_the_finished_iteration() {
         let args = "sfen l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1";

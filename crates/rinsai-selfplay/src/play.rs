@@ -486,6 +486,9 @@ mod tests {
     ///
     /// ⚠️ **The budget is load-bearing**: the first assertion is what keeps
     /// the fixture able to tell the two moves apart.
+    ///
+    /// Sabotage: playing the search's answer with the finished iteration's
+    /// label turned this red.
     #[test]
     fn a_budget_plays_the_move_its_label_scores() {
         let limits = Limits {
