@@ -25,6 +25,7 @@ fn main() -> ExitCode {
     let config = GenConfig {
         name: "small".to_owned(),
         label_depth: 2,
+        label_nodes: None,
         hash_mb: 1,
         max_plies: 160,
         random_plies: 8..=16,

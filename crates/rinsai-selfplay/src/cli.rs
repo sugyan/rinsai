@@ -153,12 +153,15 @@ fn generate(
         );
     }
     eprintln!(
-        "rinsai-selfplay: {workers} workers, shards {}..{} ({} games), depth {}, rev {rev}, \
+        "rinsai-selfplay: {workers} workers, shards {}..{} ({} games), depth {}{}, rev {rev}, \
          seed {:#018x}",
         shards.start,
         shards.end,
         count.saturating_mul(config.games_per_shard),
         config.label_depth,
+        config
+            .label_nodes
+            .map_or(String::new(), |n| format!(" within {n} nodes")),
         config.seed
     );
     let options = GenerateOptions {
