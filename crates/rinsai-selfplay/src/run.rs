@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -70,10 +70,12 @@ struct ShardDone {
 /// which it returns. `progress` gets one line per event; a panic in it is
 /// ignored, so a closed stderr cannot end a run.
 ///
-/// Before its first game a run writes its run file, naming its dataset, and
-/// it removes the file once the manifest is written. ⚠️ A run that fails
-/// leaves the file and the shards it finished, and only a resume of the same
-/// range and dataset may keep them.
+/// A run holds its run file locked from before its first game until its
+/// manifest is written, and records each shard there before the shard takes
+/// its name. ⚠️ A run that fails leaves the file and its shards, and only a
+/// resume of the same range and dataset keeps them, each only as recorded.
+/// A run file left once the manifest is written is a progress line, not a
+/// failure.
 pub fn generate(
     config: &GenConfig,
     options: &GenerateOptions,
@@ -83,9 +85,8 @@ pub fn generate(
         let _ = panic::catch_unwind(AssertUnwindSafe(|| progress(line)));
     };
     let range = options.shards.clone();
-    let kept = preflight(config, options)?;
-    fs::create_dir_all(&options.out)
-        .map_err(|e| RunError::Refused(format!("{}: {e}", options.out.display())))?;
+    let (kept, resumed) = preflight(config, options)?;
+    fs::create_dir_all(&options.out).map_err(|e| refused_at(&options.out, e))?;
 
     let missing: Vec<u64> = range
         .clone()
@@ -95,15 +96,14 @@ pub fn generate(
         .map(|_| EnginePlayer::new(config.label_depth, config.hash_mb))
         .collect::<Result<Vec<_>, _>>()
         .map_err(RunError::Failed)?;
-    let run_path = options.out.join(manifest::run_file(&range));
-    write_atomically(
-        &run_path,
-        manifest::run_text(config, &options.rev, &range).as_bytes(),
-    )
-    .map_err(|e| RunError::Failed(format!("{}: {e}", run_path.display())))?;
+    let run = RunFile::hold(
+        options.out.join(manifest::run_file(&range)),
+        resumed,
+        &manifest::run_header(config, &options.rev, &range),
+    )?;
     for entry in &kept {
         progress(&format!(
-            "shard {}: kept from the unfinished run, {} records checked",
+            "shard {}: kept from the unfinished run, {} records",
             entry.index, entry.records
         ));
     }
@@ -114,13 +114,14 @@ pub fn generate(
     let error: Mutex<Option<String>> = Mutex::new(None);
     thread::scope(|scope| {
         for mut player in players {
-            let (next, failed, done, error, missing) = (&next, &failed, &done, &error, &missing);
+            let (next, failed, done, error, missing, run) =
+                (&next, &failed, &done, &error, &missing, &run);
             scope.spawn(move || {
                 while !failed.load(Ordering::Relaxed) {
                     let Some(&shard) = missing.get(next.fetch_add(1, Ordering::Relaxed)) else {
                         break;
                     };
-                    match run_shard(config, &mut player, shard, &options.out, failed) {
+                    match run_shard(config, &mut player, shard, &options.out, run, failed) {
                         Ok(Some(finished)) => {
                             progress(&shard_line(&finished));
                             lock(done).push(finished);
@@ -149,10 +150,15 @@ pub fn generate(
         shards,
     };
     let path = options.out.join(manifest.file_name());
-    write_atomically(&path, manifest.render().as_bytes())
+    write_part(&path, manifest.render().as_bytes())
+        .and_then(|part| fs::rename(part, &path))
         .map_err(|e| RunError::Failed(format!("{}: {e}", path.display())))?;
-    fs::remove_file(&run_path)
-        .map_err(|e| RunError::Failed(format!("{}: {e}", run_path.display())))?;
+    if let Err(e) = fs::remove_file(&run.path) {
+        progress(&format!(
+            "{}: {e}; the manifest is written, so it may be removed",
+            run.path.display()
+        ));
+    }
 
     let sum = |f: fn(&ShardDone) -> u64| done.iter().map(f).sum::<u64>();
     progress(&format!(
@@ -186,9 +192,20 @@ fn overlap(a: &Range<u64>, b: &Range<u64>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
+/// A run file a resume continues: locked, and `whole` the length of its
+/// header and whole lines, or 0 when its header is not whole.
+struct Resumed {
+    file: fs::File,
+    whole: u64,
+}
+
 /// Everything `generate` refuses before it writes. Returns the shards of
-/// the range an unfinished run of it left, each read and checked.
-fn preflight(config: &GenConfig, options: &GenerateOptions) -> Result<Vec<ShardEntry>, RunError> {
+/// the range an unfinished run of it left, each as its run file records it,
+/// and on a resume that run file.
+fn preflight(
+    config: &GenConfig,
+    options: &GenerateOptions,
+) -> Result<(Vec<ShardEntry>, Option<Resumed>), RunError> {
     let refuse = |why: String| Err(RunError::Refused(why));
     let range = &options.shards;
     if range.start >= range.end || range.end > MAX_SHARDS {
@@ -214,6 +231,72 @@ fn preflight(config: &GenConfig, options: &GenerateOptions) -> Result<Vec<ShardE
             options.rev
         ));
     }
+    // ⚠️ Run files are read before manifests are listed: a run removes its
+    // run file only once its manifest is written, so a run file gone by its
+    // reading has a manifest the listing below finds.
+    let mut listed: Vec<ShardEntry> = Vec::new();
+    let mut resumed = None;
+    for (path, theirs) in run_files(&options.out).map_err(RunError::Refused)? {
+        let to_resume = options.resume && theirs == *range;
+        let header = manifest::run_header(config, &options.rev, &theirs);
+        let file = match fs::OpenOptions::new()
+            .read(true)
+            .append(to_resume)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(refused_at(&path, e)),
+        };
+        if to_resume {
+            take_lock(&file, &path)?;
+        }
+        let limit = if to_resume {
+            u64::MAX
+        } else {
+            header.len() as u64
+        };
+        let mut text = Vec::new();
+        (&file)
+            .take(limit)
+            .read_to_end(&mut text)
+            .map_err(|e| refused_at(&path, e))?;
+        let cut = text.len().min(header.len());
+        if !header.as_bytes().starts_with(&text[..cut]) {
+            return refuse(format!(
+                "{} is a run of another dataset; one dataset per directory",
+                path.display()
+            ));
+        }
+        if to_resume {
+            let mut whole = 0;
+            if cut == header.len() {
+                let (entries, lines) =
+                    manifest::run_entries(&text[cut..], range).map_err(|e| refused_at(&path, e))?;
+                listed = entries;
+                whole = cut + lines;
+            }
+            resumed = Some(Resumed {
+                file,
+                whole: whole as u64,
+            });
+        } else if overlap(&theirs, range) {
+            return refuse(if options.resume {
+                format!(
+                    "{} is an unfinished run of shards {}..{}: a resume names exactly its range",
+                    path.display(),
+                    theirs.start,
+                    theirs.end
+                )
+            } else {
+                format!(
+                    "{} is an unfinished run over part of the range: resume it, or remove it \
+                     and its shards",
+                    path.display()
+                )
+            });
+        }
+    }
     let ours = Manifest {
         config: config.clone(),
         rev: options.rev.clone(),
@@ -233,59 +316,31 @@ fn preflight(config: &GenConfig, options: &GenerateOptions) -> Result<Vec<ShardE
             ));
         }
     }
-    let mut resuming = false;
-    for (path, theirs) in run_files(&options.out).map_err(RunError::Refused)? {
-        let text =
-            fs::read(&path).map_err(|e| RunError::Refused(format!("{}: {e}", path.display())))?;
-        if text != manifest::run_text(config, &options.rev, &theirs).as_bytes() {
-            return refuse(format!(
-                "{} is a run of another dataset; one dataset per directory",
-                path.display()
-            ));
-        }
-        if !overlap(&theirs, range) {
-            continue;
-        }
-        if !options.resume {
-            return refuse(format!(
-                "{} is an unfinished run over part of the range: resume it, or remove it \
-                 and its shards",
-                path.display()
-            ));
-        }
-        if theirs != *range {
-            return refuse(format!(
-                "{} is an unfinished run of shards {}..{}: a resume names exactly its range",
-                path.display(),
-                theirs.start,
-                theirs.end
-            ));
-        }
-        resuming = true;
-    }
     let mut kept = Vec::new();
     for index in range.clone() {
         let path = options.out.join(shard_file(index));
         if !path.exists() {
             continue;
         }
-        if !resuming {
+        let Ok(i) = listed.binary_search_by_key(&index, |entry| entry.index) else {
             let why = if options.resume {
-                ", and no run file of this range says which run wrote it"
+                ", and no run file of this range records it"
             } else {
                 "; a run does not overwrite a shard"
             };
             return refuse(format!("{} already exists{why}", path.display()));
+        };
+        let bytes = fs::read(&path).map_err(|e| refused_at(&path, e))?;
+        let found = entry_of(index, &bytes);
+        if found != listed[i] {
+            return refuse(format!(
+                "{} is not the shard its run file records; remove it to generate it again",
+                path.display()
+            ));
         }
-        let (records, sha256) = check_shard(&path)
-            .map_err(|e| RunError::Refused(format!("{}: {e}", path.display())))?;
-        kept.push(ShardEntry {
-            index,
-            records,
-            sha256,
-        });
+        kept.push(found);
     }
-    Ok(kept)
+    Ok((kept, resumed))
 }
 
 /// Every file in `dir` whose name starts with `prefix` and ends in `.txt`,
@@ -417,26 +472,107 @@ fn play_shard(
     }))
 }
 
-/// Plays shard `shard` and writes it. `None` when another worker failed
-/// first.
+/// A run file, locked until it is dropped.
+struct RunFile {
+    path: PathBuf,
+    file: Mutex<fs::File>,
+}
+
+impl RunFile {
+    /// Holds the run file at `path`, cut back to `header` and the whole lines
+    /// after it: `resumed`, or else a new file, locked.
+    fn hold(path: PathBuf, resumed: Option<Resumed>, header: &str) -> Result<Self, RunError> {
+        let failed = |e: io::Error| RunError::Failed(format!("{}: {e}", path.display()));
+        let (mut file, whole) = match resumed {
+            Some(Resumed { file, whole }) => {
+                file.set_len(whole).map_err(failed)?;
+                (file, whole)
+            }
+            None => {
+                let created = fs::OpenOptions::new()
+                    .append(true)
+                    .create_new(true)
+                    .open(&path);
+                let file = match created {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        return Err(RunError::Refused(format!(
+                            "{} was created meanwhile, by another run of this range",
+                            path.display()
+                        )));
+                    }
+                    Err(e) => return Err(failed(e)),
+                };
+                take_lock(&file, &path)?;
+                (file, 0)
+            }
+        };
+        if whole == 0 {
+            file.write_all(header.as_bytes()).map_err(failed)?;
+        }
+        file.sync_all().map_err(failed)?;
+        Ok(Self {
+            path,
+            file: Mutex::new(file),
+        })
+    }
+
+    /// Records `entry`, synced.
+    fn record(&self, entry: &ShardEntry) -> Result<(), String> {
+        let mut file = lock(&self.file);
+        file.write_all(manifest::entry_line(entry).as_bytes())
+            .and_then(|()| file.sync_data())
+            .map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+}
+
+/// Takes the lock of `file`, at `path`, without waiting.
+fn take_lock(file: &fs::File, path: &Path) -> Result<(), RunError> {
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(fs::TryLockError::WouldBlock) => Err(RunError::Refused(format!(
+            "{} is held by a run under way",
+            path.display()
+        ))),
+        Err(fs::TryLockError::Error(e)) => Err(refused_at(path, e)),
+    }
+}
+
+/// A refusal naming `path`.
+fn refused_at(path: &Path, why: impl fmt::Display) -> RunError {
+    RunError::Refused(format!("{}: {why}", path.display()))
+}
+
+/// The entry of shard `index`, whose bytes are `bytes`.
+fn entry_of(index: u64, bytes: &[u8]) -> ShardEntry {
+    ShardEntry {
+        index,
+        records: (bytes.len() / RECORD_BYTES) as u64,
+        sha256: sha256::digest(bytes),
+    }
+}
+
+/// Plays shard `shard`, records it in `run`, and gives it its name. `None`
+/// when another worker failed first.
 fn run_shard(
     config: &GenConfig,
     player: &mut EnginePlayer,
     shard: u64,
     out: &Path,
+    run: &RunFile,
     failed: &AtomicBool,
 ) -> Result<Option<ShardDone>, String> {
     let Some(played) = play_shard(config, player, shard, failed)? else {
         return Ok(None);
     };
     let path = out.join(shard_file(shard));
-    write_atomically(&path, &played.bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let at = |e: io::Error| format!("{}: {e}", path.display());
+    let part = write_part(&path, &played.bytes).map_err(at)?;
+    let entry = entry_of(shard, &played.bytes);
+    run.record(&entry)?;
+    fs::rename(&part, &path).map_err(at)?;
     Ok(Some(ShardDone {
-        entry: ShardEntry {
-            index: shard,
-            records: (played.bytes.len() / RECORD_BYTES) as u64,
-            sha256: sha256::digest(&played.bytes),
-        },
+        entry,
         void: played.void,
         nodes: played.nodes,
         outcomes: played.outcomes,
@@ -451,17 +587,16 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a non-string payload".to_owned())
 }
 
-/// Writes `bytes` to `path` through a synced `.part` file and a rename, so
-/// `path` is either absent or complete.
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes `bytes` to `path` with `.part` appended and syncs it, so that
+/// renaming it to `path` leaves `path` absent or complete. Returns its path.
+fn write_part(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
     let mut file = fs::File::create(&part)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    drop(file);
-    fs::rename(&part, path)
+    Ok(part)
 }
 
 /// Checks a dataset directory: its manifests agree and do not overlap, and
@@ -584,14 +719,6 @@ fn difference(replayed: &[u8], stored: &[u8]) -> String {
         Some(i) => format!("record {i} differs"),
         None => format!("{} records, not {}", ours.len(), theirs.len()),
     }
-}
-
-/// A shard's record count and SHA-256, from its bytes, once every record
-/// in them has been checked.
-fn check_shard(path: &Path) -> Result<(u64, [u8; 32]), String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    check_records(&bytes)?;
-    Ok(((bytes.len() / RECORD_BYTES) as u64, sha256::digest(&bytes)))
 }
 
 /// Checks that `bytes` are whole records, each passing [`check_record`].
@@ -869,17 +996,20 @@ mod tests {
         assert!(verify(&dir.0, None, None).is_ok());
     }
 
-    /// Shards 0..4 at concurrency 1 into `dir`, failing at shard 2, whose
-    /// `.part` path is a directory: the run leaves shards 0 and 1 and its run
-    /// file.
-    fn interrupted(dir: &Scratch) {
-        let obstacle = dir.0.join(format!("{}.part", shard_file(2)));
+    /// Runs `options` over `tiny()` with shard `at`'s `.part` path a
+    /// directory, which fails the run there.
+    fn fail_at(options: &GenerateOptions, at: u64) {
+        let obstacle = options.out.join(format!("{}.part", shard_file(at)));
         fs::create_dir_all(&obstacle).expect("creatable");
-        assert!(matches!(
-            run(&tiny(), &options(dir, 0..4, 1)),
-            Err(RunError::Failed(_))
-        ));
+        let result = run(&tiny(), options);
+        assert!(matches!(result, Err(RunError::Failed(_))), "{result:?}");
         fs::remove_dir(&obstacle).expect("removable");
+    }
+
+    /// Shards 0..4 at concurrency 1 into `dir`, failed at shard 2: the run
+    /// leaves shards 0 and 1 and its run file.
+    fn interrupted(dir: &Scratch) {
+        fail_at(&options(dir, 0..4, 1), 2);
         let names: Vec<String> = files(dir).into_iter().map(|(name, _)| name).collect();
         assert_eq!(
             names,
@@ -891,21 +1021,37 @@ mod tests {
         );
     }
 
-    /// An interrupted run, resumed, ends file for file as the run does
-    /// uninterrupted, with no run file left: the finished shards kept rather
-    /// than generated again, and the rest generated over a torn `.part`. A
-    /// run that does not resume is refused.
+    /// Resumed through what interruptions leave — a run file torn before its
+    /// header was whole and after its last whole line, a shard recorded but
+    /// not named, a torn `.part` — a run ends file for file as it does
+    /// uninterrupted, with no run file left, keeping the shards recorded and
+    /// present. A run that does not resume is refused.
     ///
-    /// Sabotage: leaving the run file in place turned this red; so did
-    /// generating the kept shards again instead of keeping them, and taking a
-    /// run without `resume` over the unfinished one.
+    /// Sabotage, each alone: not writing a torn header again turned this red,
+    /// and so did reading a torn last line as a whole one, each at the second
+    /// resume, which refused the run file; not cutting that line off, and not
+    /// taking identical lines once, at the last resume, likewise; leaving the
+    /// run file in place; generating the kept shards again instead of keeping
+    /// them; and continuing the unfinished run without `resume`.
     #[test]
     fn a_resumed_run_ends_as_an_uninterrupted_one() {
         let whole = Scratch::new("whole");
         run(&tiny(), &options(&whole, 0..4, 1)).expect("generates");
         let dir = Scratch::new("resumed");
-        interrupted(&dir);
+        let run_path = dir.0.join(manifest::run_file(&(0..4)));
+        fs::create_dir_all(&dir.0).expect("creatable");
+        fs::write(&run_path, "rinsai-selfplay ru").expect("writable");
+        fail_at(&resuming(&dir, 0..4, 1), 2);
+        let mut left = fs::OpenOptions::new()
+            .append(true)
+            .open(&run_path)
+            .expect("left");
+        left.write_all(b"shard 2 records").expect("writable");
+        drop(left);
+        fs::remove_file(dir.0.join(shard_file(1))).expect("removable");
+        fail_at(&resuming(&dir, 0..4, 1), 3);
         fs::write(dir.0.join(format!("{}.part", shard_file(3))), b"torn").expect("writable");
+
         let before = files(&dir);
         assert!(matches!(
             run(&tiny(), &options(&dir, 0..4, 1)),
@@ -918,7 +1064,6 @@ mod tests {
         })
         .expect("resumes");
         assert!(files(&dir) == files(&whole));
-        assert!(!dir.0.join(manifest::run_file(&(0..4))).exists());
         let mut shards: Vec<String> = lock(&lines)
             .iter()
             .filter(|line| line.starts_with("shard "))
@@ -927,7 +1072,7 @@ mod tests {
         shards.sort();
         assert_eq!(shards.len(), 4, "{shards:?}");
         for (index, line) in shards.iter().enumerate() {
-            assert_eq!(line.contains("kept"), index < 2, "{line}");
+            assert_eq!(line.contains("kept"), index < 3, "{line}");
         }
     }
 
@@ -945,62 +1090,181 @@ mod tests {
 
     /// Each refusal comes before anything is written: a run file of another
     /// dataset, a resume of another range than the unfinished run's, a run
-    /// over part of it, a misnamed run file, a shard no run file accounts
-    /// for, and a kept shard with a record that does not check or a torn
-    /// one. A disjoint range of the dataset runs beside the unfinished one.
+    /// over part of it, a misnamed run file, a shard no run file records, a
+    /// shard other than its run file records, and a run file line its run
+    /// would not write. A disjoint range of the dataset runs beside the
+    /// unfinished one.
     ///
     /// Sabotage, each alone and each red at its own case: not comparing the
-    /// run file's text, nor the resume's range with the run file's; skipping
-    /// a misnamed run file; keeping, on a resume, a shard no run file
-    /// accounts for; keeping a shard unchecked; checking a kept shard's
-    /// records but not its length.
+    /// run file's header on a resume (another seed), nor elsewhere in the
+    /// directory (another dataset's run); taking a run file whose range only
+    /// overlaps the resume's (a range inside); taking a run over part of the
+    /// unfinished one; skipping a misnamed run file; keeping, on a resume, a
+    /// shard no run file records (a shard with no run file), and only when a
+    /// run file is there (a shard its run file does not record); not comparing
+    /// a kept shard with its record (a flag flipped), or checking its records
+    /// instead (a record short); keeping a run file line outside the range.
     #[test]
-    fn a_resume_keeps_only_checked_shards_of_its_own_run() {
+    fn a_resume_keeps_only_what_its_run_file_records() {
         let dir = Scratch::new("resume-refusals");
         interrupted(&dir);
-        let refused = |config: &GenConfig, options: &GenerateOptions| {
+        let refused = |case: &str, config: &GenConfig, options: &GenerateOptions| {
             let before = files(&dir);
             let result = run(config, options);
-            assert!(matches!(result, Err(RunError::Refused(_))), "{result:?}");
-            assert!(files(&dir) == before, "{options:?}");
+            assert!(
+                matches!(result, Err(RunError::Refused(_))),
+                "{case}: {result:?}"
+            );
+            assert!(files(&dir) == before, "{case}");
         };
-        refused(&GenConfig { seed: 2, ..tiny() }, &resuming(&dir, 0..4, 1));
-        refused(
-            &tiny(),
-            &GenerateOptions {
-                rev: REV.replace('0', "f"),
-                ..resuming(&dir, 0..4, 1)
-            },
-        );
-        refused(&tiny(), &resuming(&dir, 0..3, 1));
-        refused(&tiny(), &resuming(&dir, 1..5, 1));
-        refused(&tiny(), &options(&dir, 3..6, 1));
+        let seed_2 = GenConfig { seed: 2, ..tiny() };
+        refused("another seed", &seed_2, &resuming(&dir, 0..4, 1));
+        let other_rev = GenerateOptions {
+            rev: REV.replace('0', "f"),
+            ..resuming(&dir, 0..4, 1)
+        };
+        refused("another rev", &tiny(), &other_rev);
+        refused("a range inside", &tiny(), &resuming(&dir, 0..3, 1));
+        refused("a range across", &tiny(), &resuming(&dir, 1..5, 1));
+        refused("a run over part", &tiny(), &options(&dir, 3..6, 1));
 
         let stray = dir.0.join(manifest::run_file(&(20..30)));
-        let other = GenConfig { seed: 2, ..tiny() };
-        fs::write(&stray, manifest::run_text(&other, REV, &(20..30))).expect("writable");
-        refused(&tiny(), &options(&dir, 6..8, 1));
+        fs::write(&stray, manifest::run_header(&seed_2, REV, &(20..30))).expect("writable");
+        refused("another dataset's run", &tiny(), &options(&dir, 6..8, 1));
         fs::rename(&stray, dir.0.join("run-20-30.txt")).expect("renamable");
-        refused(&tiny(), &options(&dir, 6..8, 1));
+        refused("a misnamed run file", &tiny(), &options(&dir, 6..8, 1));
         fs::remove_file(dir.0.join("run-20-30.txt")).expect("removable");
 
-        fs::copy(dir.0.join(shard_file(0)), dir.0.join(shard_file(9))).expect("copyable");
-        refused(&tiny(), &resuming(&dir, 8..10, 1));
-        fs::remove_file(dir.0.join(shard_file(9))).expect("removable");
+        for (case, index, range) in [
+            ("a shard with no run file", 9, 8..10),
+            ("a shard its run file does not record", 3, 0..4),
+        ] {
+            let copy = dir.0.join(shard_file(index));
+            fs::copy(dir.0.join(shard_file(0)), &copy).expect("copyable");
+            refused(case, &tiny(), &resuming(&dir, range, 1));
+            fs::remove_file(&copy).expect("removable");
+        }
 
         let shard = dir.0.join(shard_file(1));
         let good = fs::read(&shard).expect("written");
         let mut flipped = good.clone();
         flipped[4] ^= 1 << 3;
-        fs::write(&shard, &flipped).expect("writable");
-        refused(&tiny(), &resuming(&dir, 0..4, 1));
-        fs::write(&shard, &good[..good.len() - 1]).expect("writable");
-        refused(&tiny(), &resuming(&dir, 0..4, 1));
+        let others: [(&str, &[u8]); 4] = [
+            ("a flag flipped", &flipped),
+            ("a byte short", &good[..good.len() - 1]),
+            ("a record short", &good[..good.len() - RECORD_BYTES]),
+            ("empty", &[]),
+        ];
+        for (case, bytes) in others {
+            fs::write(&shard, bytes).expect("writable");
+            refused(case, &tiny(), &resuming(&dir, 0..4, 1));
+        }
         fs::write(&shard, &good).expect("writable");
 
+        let run_path = dir.0.join(manifest::run_file(&(0..4)));
+        let recorded = fs::read(&run_path).expect("left");
+        let stranger = ShardEntry {
+            index: 4,
+            records: 0,
+            sha256: sha256::digest(b""),
+        };
+        let mut edited = recorded.clone();
+        edited.extend_from_slice(manifest::entry_line(&stranger).as_bytes());
+        fs::write(&run_path, &edited).expect("writable");
+        refused(
+            "a line outside the range",
+            &tiny(),
+            &resuming(&dir, 0..4, 1),
+        );
+        fs::write(&run_path, &recorded).expect("writable");
+
         run(&tiny(), &options(&dir, 4..6, 1)).expect("a disjoint range runs");
-        run(&tiny(), &resuming(&dir, 0..4, 1)).expect("the shard restored, it resumes");
+        run(&tiny(), &resuming(&dir, 0..4, 1)).expect("restored, it resumes");
         assert!(verify(&dir.0, None, None).is_ok());
+    }
+
+    /// A run under way holds its range: a resume of it, tried at each of the
+    /// run's progress lines, is refused, whether the run started fresh or
+    /// resumed, and the run finishes and verifies.
+    ///
+    /// Sabotage: not taking the lock on a resume turned this red; so did not
+    /// taking it on a fresh run.
+    #[test]
+    fn a_run_under_way_holds_its_range() {
+        let tried = Mutex::new(Vec::new());
+        let under_way = |options: &GenerateOptions| {
+            let again = GenerateOptions {
+                resume: true,
+                concurrency: 1,
+                ..options.clone()
+            };
+            generate(&tiny(), options, &|line| {
+                if line.starts_with("shard ") {
+                    let result = run(&tiny(), &again);
+                    lock(&tried).push(result);
+                }
+            })
+            .expect("the run under way finishes");
+            assert!(verify(&options.out, None, None).is_ok());
+        };
+        let fresh = Scratch::new("held-fresh");
+        under_way(&options(&fresh, 0..2, 1));
+        let resumed = Scratch::new("held-resumed");
+        interrupted(&resumed);
+        under_way(&resuming(&resumed, 0..4, 1));
+        let tried = tried.into_inner().expect("unpoisoned");
+        assert_eq!(
+            tried.len(),
+            6,
+            "two shards generated, then two kept and two"
+        );
+        for result in &tried {
+            assert!(matches!(result, Err(RunError::Refused(_))), "{result:?}");
+        }
+    }
+
+    /// A run file the run cannot remove once its manifest is written does
+    /// not fail the run, which names the file in a progress line. A directory
+    /// put in its place stands in for one.
+    ///
+    /// Sabotage: failing the run at the removal turned this red.
+    #[test]
+    fn a_run_file_left_after_the_manifest_is_a_progress_line() {
+        let dir = Scratch::new("left");
+        let run_path = dir.0.join(manifest::run_file(&(0..1)));
+        let lines = Mutex::new(Vec::new());
+        generate(&tiny(), &options(&dir, 0..1, 1), &|line| {
+            if line.starts_with("shard 0:") {
+                fs::remove_file(&run_path).expect("held");
+                fs::create_dir_all(run_path.join("entry")).expect("creatable");
+            }
+            lock(&lines).push(line.to_owned());
+        })
+        .expect("the run is finished");
+        assert!(verify(&dir.0, None, None).is_ok());
+        let lines = lines.into_inner().expect("unpoisoned");
+        let named = run_path.display().to_string();
+        assert!(
+            lines.iter().any(|line| line.starts_with(&named)),
+            "{lines:?}"
+        );
+    }
+
+    /// A run file listed but gone by its reading is passed over: a dangling
+    /// link stands in for one whose run finished in between.
+    ///
+    /// Sabotage: refusing at the run file's absence turned this red.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_file_gone_by_its_reading_is_passed_over() {
+        let dir = Scratch::new("gone");
+        fs::create_dir_all(&dir.0).expect("creatable");
+        std::os::unix::fs::symlink(
+            dir.0.join("finished"),
+            dir.0.join(manifest::run_file(&(4..6))),
+        )
+        .expect("linkable");
+        run(&tiny(), &options(&dir, 0..2, 1)).expect("generates");
     }
 
     /// A replay checks what the digests cannot, that the header's config and

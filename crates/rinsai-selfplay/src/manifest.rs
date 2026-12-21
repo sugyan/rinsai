@@ -1,5 +1,6 @@
 //! A run's manifest: the config, the rev, and each shard's record count and
-//! SHA-256. And the run file, which names an unfinished run's dataset.
+//! SHA-256. And the run file, which names an unfinished run's dataset and
+//! records the shards it finished.
 //!
 //! Line-oriented text with one spelling: [`Manifest::parse`] renders what it
 //! parsed and requires the input to match it byte for byte.
@@ -61,15 +62,84 @@ pub(crate) fn run_file_range(name: &str) -> Option<Range<u64>> {
         .then_some(range)
 }
 
-/// What the run file of `range` holds: everything a manifest of the run
-/// would say but its shards.
-pub(crate) fn run_text(config: &GenConfig, rev: &str, range: &Range<u64>) -> String {
+/// What the run file of `range` starts with: everything a manifest of the
+/// run would say but its shards. An [`entry_line`] follows for each shard the
+/// run finishes, in the order it finishes them.
+pub(crate) fn run_header(config: &GenConfig, rev: &str, range: &Range<u64>) -> String {
     format!(
         "{RUN_MAGIC}\n{}shards {} {}\n",
         header(config, rev),
         range.start,
         range.end
     )
+}
+
+/// The shards the [`entry_line`]s after a run file's header record, sorted,
+/// and the length of those lines up to the last whole one: a run stopped
+/// mid-line leaves the rest. Refuses a line outside `range`, one in another
+/// spelling, and a shard recorded twice differently.
+pub(crate) fn run_entries(
+    lines: &[u8],
+    range: &Range<u64>,
+) -> Result<(Vec<ShardEntry>, usize), String> {
+    let whole = lines
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |end| end + 1);
+    let text = std::str::from_utf8(&lines[..whole]).map_err(|e| e.to_string())?;
+    let mut shards = Vec::new();
+    for line in text.split_terminator('\n') {
+        let words: Vec<&str> = line.split(' ').collect();
+        let shard = match words.as_slice() {
+            ["shard", index, "records", records, "sha256", hex] => {
+                parse_entry(index, records, hex)?
+            }
+            _ => return Err(format!("unexpected line {line:?}")),
+        };
+        if !range.contains(&shard.index) || entry_line(&shard) != format!("{line}\n") {
+            return Err(format!("unexpected line {line:?}"));
+        }
+        shards.push(shard);
+    }
+    shards.sort_by_key(|shard| shard.index);
+    shards.dedup();
+    if let Some(pair) = shards
+        .windows(2)
+        .find(|pair| pair[0].index == pair[1].index)
+    {
+        return Err(format!(
+            "shard {} is recorded twice, differently",
+            pair[0].index
+        ));
+    }
+    Ok((shards, whole))
+}
+
+/// A shard's line, as a manifest and a run file write it.
+pub(crate) fn entry_line(shard: &ShardEntry) -> String {
+    format!(
+        "shard {} records {} sha256 {}\n",
+        shard.index,
+        shard.records,
+        crate::sha256::hex(&shard.sha256)
+    )
+}
+
+/// An [`entry_line`]'s fields, parsed.
+fn parse_entry(index: &str, records: &str, hex: &str) -> Result<ShardEntry, String> {
+    let records = number(records)?;
+    if records.checked_mul(RECORD_BYTES as u64).is_none() {
+        return Err(format!("records {records} is more than a file holds"));
+    }
+    Ok(ShardEntry {
+        index: number(index)?,
+        records,
+        sha256: crate::sha256::from_hex(hex).ok_or_else(|| format!("sha256 {hex:?}"))?,
+    })
+}
+
+fn number(s: &str) -> Result<u64, String> {
+    s.parse::<u64>().map_err(|e| format!("{s:?}: {e}"))
 }
 
 /// The lines naming a dataset, which follow a manifest's or a run file's
@@ -123,12 +193,7 @@ impl Manifest {
         let mut out = format!("{MAGIC}\n{}", header(&self.config, &self.rev));
         let mut total: u64 = 0;
         for shard in &self.shards {
-            out.push_str(&format!(
-                "shard {} records {} sha256 {}\n",
-                shard.index,
-                shard.records,
-                crate::sha256::hex(&shard.sha256)
-            ));
+            out.push_str(&entry_line(shard));
             total = total.saturating_add(shard.records);
         }
         out.push_str(&format!("records {total}\n"));
@@ -152,8 +217,6 @@ impl Manifest {
                 _ => Err(format!("`{key}` takes one value")),
             }
         };
-        let number = |s: &str| s.parse::<u64>().map_err(|e| format!("{s:?}: {e}"));
-
         if text.lines().next() != Some(MAGIC) {
             return Err("not a rinsai-selfplay manifest".to_owned());
         }
@@ -204,16 +267,7 @@ impl Manifest {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
                 ["shard", index, "records", records, "sha256", hex] if total.is_none() => {
-                    let records = number(records)?;
-                    if records.checked_mul(RECORD_BYTES as u64).is_none() {
-                        return Err(format!("records {records} is more than a file holds"));
-                    }
-                    shards.push(ShardEntry {
-                        index: number(index)?,
-                        records,
-                        sha256: crate::sha256::from_hex(hex)
-                            .ok_or_else(|| format!("sha256 {hex:?}"))?,
-                    });
+                    shards.push(parse_entry(index, records, hex)?);
                 }
                 ["records", n] if total.is_none() => total = Some(number(n)?),
                 _ => return Err(format!("unexpected line {line:?}")),
@@ -376,5 +430,43 @@ mod tests {
             Manifest::parse(&many.render()).is_err(),
             "the shards' sum is past a u64"
         );
+    }
+
+    /// The lines after a run file's header give the shards they record,
+    /// sorted and once each, up to the last whole line; a line the run would
+    /// not write is refused.
+    ///
+    /// Sabotage, each alone: dropping the range check, the check for a shard
+    /// recorded twice differently, or the spelling check turned this red, each
+    /// at its own line; reading the torn line as a whole one, and not taking
+    /// identical lines once, at the first assertion.
+    #[test]
+    fn a_run_file_records_its_whole_lines() {
+        let [a, b] = [3, 4].map(|index| ShardEntry {
+            index,
+            records: index,
+            sha256: [index as u8; 32],
+        });
+        let lines = [&b, &a, &b].map(entry_line).concat();
+        let torn = format!("{lines}shard 5 rec");
+        assert_eq!(
+            run_entries(torn.as_bytes(), &(3..6)),
+            Ok((vec![a.clone(), b.clone()], lines.len()))
+        );
+        for line in [
+            entry_line(&ShardEntry {
+                index: 6,
+                ..a.clone()
+            }),
+            entry_line(&ShardEntry {
+                records: 9,
+                ..b.clone()
+            }),
+            entry_line(&a).replacen("records 3", "records 03", 1),
+            "\n".to_owned(),
+        ] {
+            let text = format!("{lines}{line}");
+            assert!(run_entries(text.as_bytes(), &(3..6)).is_err(), "{line:?}");
+        }
     }
 }
