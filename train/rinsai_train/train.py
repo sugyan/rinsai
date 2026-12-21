@@ -2,17 +2,16 @@
 
     uv run python -m rinsai_train.train --shards SHARD... --out DIR ...
 
-writes into DIR `model.pt`, the float model's state; `network.nnue`, the
-network file; and `log.jsonl`, one JSON object a line: the run's settings,
-shards and filter and how many records the filter keeps, each epoch's mean
-loss, then the network's SHA-256 and how far its evaluations lie from the
-float model's.
+writes into DIR `model.pt`, the float model's state, on the CPU whatever
+device trained it; `network.nnue`, the network file; and `log.jsonl`, one JSON
+object a line: the run's settings, shards and filter and how many records the
+filter keeps, each epoch's mean loss, then the network's SHA-256 and how far
+its evaluations lie from the float model's.
 """
 
 import argparse
 import hashlib
 import json
-import math
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -31,6 +30,9 @@ OUTPUTS = ("model.pt", "network.nnue", "log.jsonl")
 # The most positions the log compares the network's evaluations with the
 # model's on.
 AGREEMENT_POSITIONS = 4096
+# The largest learning rate whose first Adam step, `lr / (1 - 0.9)` at the
+# default β1, float32 holds; past it torch fails the step.
+LR_MAX = float(np.finfo(np.float32).max) * (1 - 0.9)
 
 
 @dataclass(frozen=True)
@@ -124,8 +126,8 @@ def main(argv: list[str] | None = None) -> None:
     for name in ("batch", "epochs"):
         if getattr(args, name) < 1:
             parser.error(f"--{name} must be positive")
-    if not 0 < args.lr < math.inf:
-        parser.error("--lr must be positive and finite")
+    if not 0 < args.lr <= LR_MAX:
+        parser.error(f"--lr must be positive and at most {LR_MAX!r}")
     if not 0 <= args.seed < 2**64:
         parser.error(f"--seed must be 0 to {2**64 - 1}")
     # Up to `SUM_SCALE` the output's sum bound keeps it within the scaled
@@ -187,7 +189,8 @@ def main(argv: list[str] | None = None) -> None:
             }
         )
         model = train(config, shards, log)
-        torch.save(model.state_dict(), args.out / "model.pt")
+        state = {name: value.cpu() for name, value in model.state_dict().items()}
+        torch.save(state, args.out / "model.pt")
         network = quantize(model, config.scale)
         written = network.to_bytes()
         (args.out / "network.nnue").write_bytes(written)

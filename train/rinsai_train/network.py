@@ -1,6 +1,7 @@
 """The network file, laid out as the table in `rinsai-nnue`'s `network.rs`
 lays it out, and the integer forward pass the engine reads it with."""
 
+import operator
 import struct
 from dataclasses import dataclass
 
@@ -17,6 +18,7 @@ MAX_L1 = 2048
 MAX_HIDDEN = 128
 I16_MAX = 2**15 - 1
 I32_MAX = 2**31 - 1
+I32_MIN = -(2**31)
 
 
 @dataclass
@@ -42,10 +44,11 @@ class Network:
     """int8 (l3,)"""
 
     def to_bytes(self) -> bytes:
-        """The file. Refuses an array of another type or shape, or an output
-        bias that is not an integer, rather than converting it, which would
-        wrap or truncate a value silently; and refuses a network the engine's
-        loader refuses, for the loader's reason in its words."""
+        """The file. Refuses an array of another type or shape, an output bias
+        that is not an integer, or a scale term that is not one or is past i32,
+        rather than converting it, which would wrap or truncate a value
+        silently; and refuses a network the engine's loader refuses, for the
+        loader's reason in its words."""
         file = self._file()
         reason = self._refusal()
         if reason is not None:
@@ -71,9 +74,21 @@ class Network:
         for i, (array, dtype, shape) in enumerate(blocks):
             if array.dtype != dtype or array.shape != shape:
                 raise ValueError(f"block {i} is {array.dtype} {array.shape}, not {shape}")
-        header = MAGIC + struct.pack("<6I2i", VERSION, HALFKP, INPUT_DIM, l1, l2, l3, *self.scale)
+        scale = self._scale()
+        header = MAGIC + struct.pack("<6I2i", VERSION, HALFKP, INPUT_DIM, l1, l2, l3, *scale)
         little = (np.ascontiguousarray(a, np.dtype(t).newbyteorder("<")) for a, t, _ in blocks)
         return header + b"".join(array.tobytes() for array in little)
+
+    def _scale(self) -> tuple[int, int]:
+        """The scale's terms as Python integers, which do not wrap. Refuses a
+        term that is not an integer, or that the header's i32 cannot hold."""
+        try:
+            numerator, denominator = map(operator.index, self.scale)
+        except TypeError:
+            raise TypeError(f"scale {self.scale!r} is not two integers") from None
+        if not (I32_MIN <= numerator <= I32_MAX and I32_MIN <= denominator <= I32_MAX):
+            raise ValueError(f"scale {numerator}/{denominator}: a term past i32")
+        return numerator, denominator
 
     def _refusal(self) -> str | None:
         """Why the engine's loader refuses this network, in its words, or None.
@@ -83,7 +98,7 @@ class Network:
         for layer, size, most in widths:
             if not 1 <= size <= most:
                 return f"{layer} is {size} wide; it must be 1 to {most}"
-        numerator, denominator = self.scale
+        numerator, denominator = self._scale()
         if numerator <= 0 or denominator <= 0:
             return f"scale {numerator}/{denominator}: both must be positive"
 

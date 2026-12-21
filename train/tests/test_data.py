@@ -1,4 +1,6 @@
 import re
+import tracemalloc
+from dataclasses import fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -7,7 +9,7 @@ import pytest
 from rinsai_train import data
 from rinsai_train.data import Filter, Shards
 from rinsai_train.features import halfkp
-from rinsai_train.records import EVALUATION_MAX, MATE, read_shard
+from rinsai_train.records import MATE, Records, read_shard
 
 EVERY = Filter(in_check=False, capture=False, max_score=MATE)
 
@@ -31,11 +33,16 @@ def order(shards: Shards, seed: int, epoch: int, size: int) -> np.ndarray:
     return np.concatenate([b.score.numpy() for b in shards.batches(seed, epoch, size)])
 
 
+def rows(records: Records, index: np.ndarray) -> Records:
+    """The records at `index`, every field."""
+    return Records(**{field.name: getattr(records, field.name)[index] for field in fields(Records)})
+
+
 def test_each_filter_skips_exactly_the_records_it_names(small_records):
     """Catches a filter skipping a record it does not name, or keeping one it
     does: each alone keeps exactly the records without its property, the
     score's limit itself kept on both sides of zero, and the default skips
-    all three.
+    all three, keeping ±29 999 and skipping ±30 000.
 
     ⚠️ A property the small shard's records all have or all lack could not
     tell, so each is asserted to split them, and the default's each to skip
@@ -44,12 +51,12 @@ def test_each_filter_skips_exactly_the_records_it_names(small_records):
     Sabotage: keeping the score's sign turned this red; so did skipping the
     limit itself, ignoring either flag, inverting the in-check one, and a
     default that keeps positions in check, captures, or every score past the
-    evaluations."""
+    evaluations, or whose limit is a unit off either way."""
     score = small_records.score.astype(np.int32)
     limit = int(np.sort(np.abs(score))[len(score) // 2])
     assert (score == limit).any() and (score == -limit).any()
     assert (score > limit).any() and (score < -limit).any()
-    past = np.abs(score) > EVALUATION_MAX
+    past = np.abs(score) >= 30_000
     named = {"in_check": small_records.in_check, "capture": small_records.capture}
     cases = [
         (Filter(in_check=True, capture=False, max_score=MATE), ~named["in_check"]),
@@ -60,9 +67,16 @@ def test_each_filter_skips_exactly_the_records_it_names(small_records):
     for filter, kept in cases:
         assert kept.any() and not kept.all()
         np.testing.assert_array_equal(filter.keep(small_records), kept)
-    for alone in (named["in_check"], named["capture"], past):
-        others = (named["in_check"] | named["capture"] | past) & ~alone
+    properties = [named["in_check"], named["capture"], past]
+    for alone in properties:
+        others = np.logical_or.reduce([p for p in properties if p is not alone])
         assert (alone & ~others).any()
+
+    quiet = np.flatnonzero(~named["in_check"] & ~named["capture"])[:4]
+    edge = np.array([29_999, -29_999, 30_000, -30_000], dtype=np.int16)
+    np.testing.assert_array_equal(
+        Filter().keep(replace(rows(small_records, quiet), score=edge)), [True, True, False, False]
+    )
 
 
 def test_an_epoch_reads_each_kept_record_once_as_it_is(small_records, parts, monkeypatch):
@@ -72,7 +86,10 @@ def test_an_epoch_reads_each_kept_record_once_as_it_is(small_records, parts, mon
     its record's, and every batch but the last is full.
 
     ⚠️ A shard read in one chunk would hide an error in where a chunk starts,
-    so the chunks are made smaller than a shard, as is asserted.
+    so the chunks are made smaller than a shard, as is asserted. A filter
+    that skips nothing would hide one ignored, and a last batch as full as
+    the rest one dropped, so the shard is asserted to hold positions in check
+    and the records kept not to fill the last batch.
 
     Sabotage: numbering the kept records without their chunk's start turned
     this red; so did leaving out their shard's start, ignoring the filter,
@@ -85,6 +102,7 @@ def test_an_epoch_reads_each_kept_record_once_as_it_is(small_records, parts, mon
     assert all(len(read_shard(path)) > data.CHUNK for path in parts)
     shards = Shards(parts, Filter(in_check=True, capture=False, max_score=MATE))
     kept = np.flatnonzero(~small_records.in_check)
+    assert small_records.in_check.any() and len(kept) % 50 != 0
     assert len(shards) == len(kept)
     views = [np.sort(halfkp(small_records, view), axis=1) for view in (0, 1)]
     batches = list(shards.batches(seed=1, epoch=0, size=50))
@@ -102,14 +120,18 @@ def test_an_epoch_reads_each_kept_record_once_as_it_is(small_records, parts, mon
 
 
 def test_an_epochs_order_is_drawn_from_its_seed_and_epoch(parts):
-    """Catches an order that the same seed and epoch do not repeat, or that
-    one of them does not move: the same pair reads in the same order from a
-    fresh `Shards`, and another epoch or another seed in another.
+    """Catches an order that the same seed and epoch do not repeat, that one
+    of them does not move, or that the batch size moves: the same pair reads
+    in the same order from a fresh `Shards`, at another batch size too, and
+    another epoch or another seed in another. `agreement` relies on the
+    batch size not moving it.
 
     Sabotage: drawing the order from the seed alone turned this red; so did
-    drawing it from numpy's global generator, and not shuffling."""
+    drawing it from numpy's global generator, or from the batch size too,
+    and not shuffling."""
     first = order(Shards(parts, EVERY), 1, 0, 64)
     np.testing.assert_array_equal(order(Shards(parts, EVERY), 1, 0, 64), first)
+    np.testing.assert_array_equal(order(Shards(parts, EVERY), 1, 0, 50), first)
     assert not np.array_equal(order(Shards(parts, EVERY), 1, 1, 64), first)
     assert not np.array_equal(order(Shards(parts, EVERY), 2, 0, 64), first)
 
@@ -141,3 +163,43 @@ def test_shards_refuse_a_record_decode_refuses_naming_its_shard(parts):
     parts[1].write_bytes(raw.tobytes())
     with pytest.raises(ValueError, match=f"^{re.escape(str(parts[1]))}, .*score in no band"):
         Shards(parts, EVERY)
+
+
+def test_an_epoch_holds_one_more_index_of_four_bytes_a_record(small_shard, tmp_path):
+    """Catches `Shards` keeping eight-byte indices where four hold every one,
+    or an epoch holding more than one copy of them: starting an epoch and
+    reading its first batch holds less than six bytes more a kept record.
+
+    ⚠️ A copy shows only beside a batch it dwarfs, so the small shard is
+    repeated past 200 000 records and the batch is one record.
+
+    Sabotage: numbering the records in int64 at every count turned this red;
+    so did drawing the order as a `permutation` and indexing by it."""
+    raw = read_shard(small_shard)
+    path = tmp_path / "repeated.bin"
+    path.write_bytes(np.tile(raw, (200_000 // len(raw) + 1, 1)).tobytes())
+    shards = Shards([path], EVERY)
+    assert len(shards) > 200_000
+    started = not tracemalloc.is_tracing()
+    if started:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        held, _ = tracemalloc.get_traced_memory()
+        next(shards.batches(seed=1, epoch=0, size=1))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if started:
+            tracemalloc.stop()
+    assert peak - held < 6 * len(shards)
+
+
+def test_indices_are_four_bytes_wherever_four_hold_them():
+    """Catches `Shards` numbering records in four bytes past where they hold
+    every index, which would wrap silently: up to 2³² records are uint32, and
+    one more is int64.
+
+    Sabotage: uint32 at every count turned this red; so did switching to
+    int64 a record early, and a record late."""
+    assert data._index_type(2**32) is np.uint32
+    assert data._index_type(2**32 + 1) is np.int64

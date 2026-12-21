@@ -236,14 +236,18 @@ def test_the_sum_bounds_are_the_engines(tmp_path):
         assert refusal(changed(zero(2, 3, 4), change), path) == reason
 
 
-def test_the_scaled_bound_is_the_engines(tmp_path):
+@pytest.mark.parametrize("term", [int, np.int32])
+def test_the_scaled_bound_is_the_engines(tmp_path, term):
     """Catches `to_bytes` and the engine disagreeing on the output's bound
     once scaled to centipawns: the largest bound that fits loads, and one
     more is refused, at a scale that is not a whole number and at one that
-    is.
+    is, with the scale's terms Python integers or numpy int32, in which the
+    scaled bound would wrap.
 
     Sabotage: dropping the scaled bound turned this red; so did scaling by the
-    numerator alone."""
+    numerator alone. `_refusal` reading `self.scale` rather than `_scale()`
+    turned the int32 case alone red, as did `_scale` dropping
+    `operator.index`."""
     path = tmp_path / "net"
     top = 1_431_655_765
     assert top * 3 // 2 == I32_MAX
@@ -252,7 +256,7 @@ def test_the_scaled_bound_is_the_engines(tmp_path):
         def change(network: Network):
             network.out_weights[0] = ACTIVATION_MAX
             network.out_bias = out_bias
-            network.scale = scale
+            network.scale = (term(scale[0]), term(scale[1]))
 
         return change
 
@@ -262,6 +266,27 @@ def test_the_scaled_bound_is_the_engines(tmp_path):
     half = (I32_MAX + 1) // 2 - ACTIVATION_MAX * ACTIVATION_MAX
     assert refusal(changed(zero(1, 1, 1), scaled(half - 1, (2, 1))), path) is None
     assert refusal(changed(zero(1, 1, 1), scaled(half, (2, 1))), path) == SCALED
+
+
+def test_a_scale_term_the_header_cannot_hold_is_refused(tmp_path):
+    """Catches a scale term past i32, or not an integer, reaching the header,
+    where packing it fails: each is refused with its reason before the file
+    is laid out, and terms of `I32_MAX` are written and load.
+
+    Sabotage: dropping the range check turned this red; so did refusing a
+    term of `I32_MAX`, dropping the lower bounds, checking the numerator
+    alone, `_file` packing `self.scale` rather than `_scale()`, `_scale`
+    dropping `operator.index`, and letting `operator.index`'s own TypeError
+    through."""
+    assert refusal(replace(zero(1, 1, 1), scale=(I32_MAX, I32_MAX)), tmp_path / "net") is None
+    for scale in [(I32_MAX + 1, 1), (1, I32_MAX + 1), (-(2**31) - 1, 1), (1, -(2**31) - 1)]:
+        network = replace(zero(1, 1, 1), scale=scale)
+        for write in (network.to_bytes, network._file):
+            with pytest.raises(ValueError, match=f"^scale {scale[0]}/{scale[1]}: a term past i32$"):
+                write()
+    for scale in [(1.0, 1), (1, np.float32(1))]:
+        with pytest.raises(TypeError, match="is not two integers"):
+            replace(zero(1, 1, 1), scale=scale).to_bytes()
 
 
 def test_the_header_limits_are_the_engines(tmp_path):
