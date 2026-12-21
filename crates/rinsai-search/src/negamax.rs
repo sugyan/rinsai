@@ -84,10 +84,13 @@ const POLL_INTERVAL_NODES: u64 = 1024;
 /// The deepest iteration any search will start.
 ///
 /// Half of [`MAX_PLY`], because an interior line can be twice as long as its
-/// iteration's depth, and [`NegamaxSearcher::negamax`] asserts as much.
+/// iteration's depth, and `NegamaxSearcher::negamax` asserts as much.
 /// Quiescence then runs *past* that line, and what stops it is the
 /// `ply >= MAX_PLY` guard both searches share.
-pub(crate) const MAX_DEPTH: Depth = MAX_PLY as Depth / 2;
+///
+/// Caller outside this crate: `rinsai-selfplay`, which refuses a label depth
+/// past it.
+pub const MAX_DEPTH: Depth = MAX_PLY as Depth / 2;
 
 /// How many **checked** plies one quiescence line may spend before it gives up
 /// and evaluates where it stands.

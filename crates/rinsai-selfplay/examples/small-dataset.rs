@@ -36,6 +36,7 @@ fn main() -> ExitCode {
         shards: 0..1,
         rev: PLACEHOLDER_REV.to_owned(),
         concurrency: 1,
+        resume: false,
     };
     match generate(&config, &options, &|line| {
         eprintln!("small-dataset: {line}")

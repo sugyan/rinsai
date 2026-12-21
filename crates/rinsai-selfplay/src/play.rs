@@ -147,15 +147,19 @@ pub(crate) enum Played {
 
 /// Plays `plies` uniformly random legal moves from the initial position,
 /// drawing the count from `plies` first. `None` when the result is void.
+/// `trace` names each position before its move is played.
 pub(crate) fn random_opening(
     stream: &mut Stream,
     plies: RangeInclusive<u32>,
+    trace: &mut Trace,
 ) -> Result<Option<Board>, String> {
     let (low, high) = plies.into_inner();
     let span = usize::try_from(high - low).expect("a small range") + 1;
     let count = low as usize + stream.below(span);
     let mut board = Board::startpos();
     for _ in 0..count {
+        trace.ply = board.referee.ply();
+        trace.sfen = board.referee.position().to_sfen_owned();
         let mut moves = board.search.position().legal_moves();
         if moves.is_empty() {
             return Ok(None);
@@ -253,7 +257,7 @@ pub(crate) fn play_game(
     trace: &mut Trace,
 ) -> Result<Played, String> {
     let mut stream = crate::rng::game_stream(seed, game);
-    let Some(board) = random_opening(&mut stream, random_plies)? else {
+    let Some(board) = random_opening(&mut stream, random_plies, trace)? else {
         return Ok(Played::Void);
     };
     player.new_game();
@@ -377,8 +381,8 @@ mod tests {
         }
     }
 
-    /// 頭金 on a full set: any of Black's many mates in one ends the game.
-    /// The move is not named; the referee's verdict is what is asserted.
+    /// 頭金 on a full set: Black's mate in one ends the game. The move is not
+    /// named; the referee's verdict is what is asserted.
     #[test]
     fn a_mate_in_one_is_one_winning_record_in_the_mate_band() {
         let (outcome, records) = finished(play_from(
@@ -490,12 +494,27 @@ mod tests {
         let mut player = EnginePlayer::new(3, 1).expect("a table");
         let fresh = game_one(&mut player);
         let mut stream = crate::rng::game_stream(SEED, 1);
-        let board = random_opening(&mut stream, PLIES)
+        let board = random_opening(&mut stream, PLIES, &mut Trace::default())
             .expect("plays")
             .expect("not void");
         let dirty =
             records_of(play_from(board, &mut player, CAP, &mut Trace::default()).expect("plays"));
         assert!(dirty != fresh, "the table left behind changed nothing");
+    }
+
+    /// A failure in the opening is reported at the trace, which after the
+    /// opening names the position its last move was played from.
+    ///
+    /// Sabotage: leaving the trace unset in the opening turned this red.
+    #[test]
+    fn the_trace_follows_the_random_opening() {
+        let mut trace = Trace::default();
+        let board = random_opening(&mut crate::rng::game_stream(SEED, 1), PLIES, &mut trace)
+            .expect("plays")
+            .expect("not void");
+        let last = board.referee.ply() - 1;
+        assert_eq!(trace.ply, last);
+        assert_eq!(trace.sfen, board.referee.positions()[last].to_sfen_owned());
     }
 
     /// Sabotage: deleting `player.new_game()` from `play_game` turned this red.
