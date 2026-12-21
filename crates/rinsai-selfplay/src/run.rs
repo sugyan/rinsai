@@ -1304,6 +1304,11 @@ mod tests {
 
     /// A run with a budget replays, and its manifest with the budget dropped
     /// verifies without a replay and fails with one.
+    ///
+    /// Sabotage, each alone: generating without the config's budget, and
+    /// replaying without the manifest's, turned this red at the fresh run's
+    /// replay; `EnginePlayer` searching with no node limit, at the edited
+    /// manifest's.
     #[test]
     fn a_replay_searches_within_the_manifests_budget() {
         let dir = Scratch::new("budget");

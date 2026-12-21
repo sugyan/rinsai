@@ -443,6 +443,10 @@ mod tests {
     /// A budget that stops depth 1 still answers with a legal move, and with
     /// no label; the same budget labels a position whose depth 1 finishes
     /// inside it.
+    ///
+    /// Sabotage, each alone: refusing a missing label under a budget too, and
+    /// labelling it 0 cp, turned this red at the first answer; never labelling
+    /// under a budget, at the second.
     #[test]
     fn a_budget_that_stops_depth_one_leaves_the_position_unlabelled() {
         let mut player = EnginePlayer::new(6, Some(1), 1).expect("a table");
@@ -463,6 +467,10 @@ mod tests {
 
     /// An unlabelled answer is played and its position left out; the others
     /// are recorded with their own moves.
+    ///
+    /// Sabotage, each alone: recording an unlabelled position under a made-up
+    /// label turned this red at the labels; playing only labelled answers, at
+    /// the referee's refusal of the next move.
     #[test]
     fn an_unlabelled_answer_is_played_and_not_recorded() {
         let mut player = Scripted::new(&["7g7f", "3c3d", "2g2f", "8c8d", "2f2e", "8d8e"]);
