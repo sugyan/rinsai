@@ -26,6 +26,7 @@ use crate::referee::{
     self, EndReason, GameRecord, MAX_GAME_PLIES, MatchControl, TimeControl, Winner,
 };
 use crate::schedule::{self, GamePlan};
+use crate::seat::{self, Seat};
 use crate::sprt::{self, PairCounts, Status};
 use crate::usi::UsiEngine;
 
@@ -174,6 +175,24 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    let seats = match seat::seats(candidate, baseline) {
+        Ok(seats) => seats,
+        Err(e) => {
+            eprintln!("sprt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // A fixed-length match reaches no verdict, so it may play any network.
+    if args.pairs.is_none()
+        && let Err(e) = seats.iter().try_for_each(Seat::check_registered)
+    {
+        eprintln!("sprt: {e}");
+        return ExitCode::FAILURE;
+    }
+    for seat in &seats {
+        println!("{seat}");
+    }
+
     let openings = match load_openings(&args.openings_path) {
         Ok(openings) => openings,
         Err(e) => {
@@ -248,12 +267,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     {
         use std::io::Write as _;
-        let mut params = JsonObject::new()
-            .str("type", "params")
-            .str("candidate", &args.candidate)
-            .str("candidate_path", &candidate.path.display().to_string())
-            .str("baseline", &args.baseline)
-            .str("baseline_path", &baseline.path.display().to_string());
+        let mut params = seat::params(&seats);
         // A discriminator, so a reader never has to infer the mode from which
         // keys happen to be present.
         params = match args.control {

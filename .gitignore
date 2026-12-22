@@ -6,8 +6,10 @@ __pycache__/
 *.egg-info/
 
 # Evaluation networks are distributed as GitHub Release assets, never committed:
-# a halfkp_256x2-32-32 net is ~64 MB. NETS.md is the registry that IS committed.
-/nets/
+# a halfkp_256x2-32-32 net is ~64 MB. NETS.md is the registry that IS committed,
+# and so is the training log of each network in it.
+/nets/*
+!/nets/*.jsonl
 
 # Self-play data runs to tens of GB per generation and lives in object storage.
 # The shard manifests are committed; the shards are not. The children of /data/

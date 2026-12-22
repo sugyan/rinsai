@@ -10,6 +10,10 @@
 //! ⚠️ **Instructions, not time.** How well a count stands in for time is not
 //! measured here.
 //!
+//! ⚠️ **With a network the ratio holds for this kind of machine.** Inference
+//! has separate code for each vector instruction set, and only the one in use
+//! here is counted.
+//!
 //! ⚠️ **The positions come from the baseline playing itself**, both seats,
 //! from the opening set at the gate's budget — not from a gate's own games —
 //! and are drawn uniformly from every position a side moved from in those
@@ -33,6 +37,7 @@ use crate::referee::{self, EndReason, GameRecord, MatchControl};
 use crate::rng;
 use crate::runner::{load_openings, parse_u64};
 use crate::schedule;
+use crate::seat::{self, Seat};
 use crate::usi::{GoSpec, UsiEngine};
 
 const DEFAULT_POSITIONS: usize = 120;
@@ -117,6 +122,10 @@ fn measure(args: &Args) -> Result<(), String> {
             .ok_or_else(|| format!("no engine `{id}` in {}", args.config_path.display()))
     };
     let (candidate, baseline) = (find(&args.candidate)?, find(&args.baseline)?);
+    let seats = seat::seats(candidate, baseline)?;
+    for seat in &seats {
+        println!("{seat}");
+    }
     let toolchain = same_toolchain(&candidate.path, &baseline.path)?;
     let valgrind = Command::new("valgrind")
         .arg("--version")
@@ -232,7 +241,7 @@ fn measure(args: &Args) -> Result<(), String> {
         matched,
     };
 
-    let log_path = write_log(args, candidate, baseline, &toolchain, &games, &report)?;
+    let log_path = write_log(args, &seats, &toolchain, &games, &report)?;
     println!(
         "candidate/baseline at {} nodes: {:.5} [{:.5}, {:.5}] (95%, {RESAMPLES} resamples of the \
          {} games the positions came from; the {} games searched {} positions)",
@@ -507,8 +516,7 @@ fn parallel<T: Sync, R: Send>(
 
 fn write_log(
     args: &Args,
-    candidate: &EngineConfig,
-    baseline: &EngineConfig,
+    seats: &[Seat<'_>; 2],
     toolchain: &str,
     games: &[SelfPlay],
     report: &Report,
@@ -529,13 +537,9 @@ fn write_log(
     let mut log =
         std::fs::File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let mut lines = vec![
-        JsonObject::new()
-            .str("type", "params")
-            .str("candidate", &args.candidate)
-            .str("candidate_path", &candidate.path.display().to_string())
-            .str("baseline", &args.baseline)
-            .str("baseline_path", &baseline.path.display().to_string())
+        seat::params(seats)
             .str("toolchain", toolchain)
+            .str("arch", std::env::consts::ARCH)
             .str("openings", &args.openings_path.display().to_string())
             .u64("positions", args.positions as u64)
             .u64("seed", args.seed)

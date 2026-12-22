@@ -17,5 +17,6 @@ pub mod referee;
 pub mod rng;
 pub mod runner;
 pub mod schedule;
+mod seat;
 pub mod sprt;
 pub mod usi;

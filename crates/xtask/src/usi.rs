@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 use shogi_core::Color;
 
+use crate::seat::network_path;
+
 /// `usi` → `usiok` — instant for every engine in the roster; a hang detector.
 pub const USIOK_TIMEOUT: Duration = Duration::from_secs(10);
 /// `isready` → `readyok` — generous because engines that load evaluation
@@ -153,6 +155,8 @@ pub enum EngineError {
     Protocol(String),
     /// An `info string error: …` line before `readyok`.
     Reported(String),
+    /// An option set to a network, which the engine does not declare.
+    Undeclared(String),
 }
 
 impl std::fmt::Display for EngineError {
@@ -165,6 +169,9 @@ impl std::fmt::Display for EngineError {
             }
             Self::Protocol(line) => write!(f, "unreadable protocol line: {line}"),
             Self::Reported(line) => write!(f, "reported before readyok: {line}"),
+            Self::Undeclared(option) => {
+                write!(f, "option `{option}` names a network and is not declared")
+            }
         }
     }
 }
@@ -192,12 +199,13 @@ impl std::fmt::Debug for UsiEngine {
 impl UsiEngine {
     /// Spawn and handshake: `usi`/`usiok`, every configured option in the
     /// given order, `isready`/`readyok`, `usinewgame`. An option name the
-    /// engine did not declare is a stderr warning, not an error — the
-    /// declared list is how a casing typo surfaces before it silently
-    /// changes match conditions.
+    /// engine did not declare is a stderr warning, unless its value is a
+    /// network — the declared list is how a casing typo surfaces before it
+    /// silently changes match conditions.
     ///
-    /// ⚠️ An `info string error:` line before `readyok` fails the launch: an
-    /// engine that could not load what an option named plays on without it.
+    /// ⚠️ An `info string error:` line before `readyok` fails the launch, and
+    /// so does a network in an undeclared option: the engine that could not
+    /// load what an option named plays on without it.
     pub fn launch(
         label: &str,
         path: &Path,
@@ -262,6 +270,9 @@ impl UsiEngine {
         }
         for (key, value) in options {
             if !declared.iter().any(|d| d == key) {
+                if network_path(value).is_some() {
+                    return Err(EngineError::Undeclared(key.clone()));
+                }
                 eprintln!(
                     "{label}: option `{key}` is not among the engine's declared options \
                      ({declared:?}) — sent anyway"
@@ -740,5 +751,41 @@ mod tests {
             let result = launch(harmless);
             assert!(result.is_ok(), "{harmless}: {result:?}");
         }
+    }
+
+    /// Catches an engine playing on without a network it was given under a
+    /// name it does not declare. Anything else under such a name is sent.
+    ///
+    /// Sabotage: only warning of the network turned this red; so did refusing
+    /// any option that is not declared, and refusing a network in one that is.
+    #[test]
+    fn a_network_in_an_undeclared_option_fails_the_launch() {
+        let script = r#"while read line; do
+            case "$line" in
+                usi) echo "option name EvalFile type filename"; echo usiok ;;
+                isready) echo readyok ;;
+                quit) exit 0 ;;
+            esac
+        done"#;
+        let file = std::env::temp_dir().join(format!("xtask-usi-{}.nnue", std::process::id()));
+        std::fs::write(&file, b"RINSAINN").expect("writable");
+        let network = file.display().to_string();
+        let [declared, undeclared, harmless] = [
+            ("EvalFile", network.as_str()),
+            ("Evalfile", network.as_str()),
+            ("Threads", "1"),
+        ]
+        .map(|(option, value)| {
+            let args = ["-c".to_owned(), script.to_owned()];
+            let options = [(option.to_owned(), value.to_owned())];
+            UsiEngine::launch("sh", Path::new("sh"), &args, &options)
+        });
+        std::fs::remove_file(&file).expect("written above");
+        assert!(declared.is_ok(), "{declared:?}");
+        assert!(harmless.is_ok(), "{harmless:?}");
+        assert!(
+            matches!(&undeclared, Err(EngineError::Undeclared(option)) if option == "Evalfile"),
+            "{undeclared:?}"
+        );
     }
 }

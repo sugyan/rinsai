@@ -51,7 +51,7 @@ rinsai/
 ├── CONVENTIONS.md         # what is frozen, by subject
 ├── STRENGTH.md            # what the games said: SPRT verdicts, the ladder
 ├── README.md              # what it is, and the name
-├── NETS.md                # evaluation-file registry                    (E3)
+├── NETS.md                # evaluation-file registry
 ├── Cargo.toml             # [workspace]
 ├── crates/
 │   ├── rinsai-game/       # lib: the rules layer — legality-gated play, undo, 千日手 and
@@ -72,8 +72,6 @@ rinsai/
 └── .github/workflows/     # fmt / clippy -D warnings / test / MSRV / cargo-deny
 ```
 
-An entry marked with a phase arrives then; everything else exists today.
-
 **The training pipeline lives in this repository, not its own.** The network architecture, the quantization scheme and the data format are each defined twice — once in Rust for inference, once in Python for training — and any drift between the two is a silent strength bug that SPRT reads as "that patch was bad". Being able to change both in one commit is what prevents it. A secondary benefit: the WCSC appeal document's claim of own-data-and-own-trainer is demonstrable from one repository's history.
 
 **Crates are split when there is a reason, not up front** — the same rule shunsai applies to optimizations.
@@ -93,11 +91,11 @@ An entry marked with a phase arrives then; everything else exists today.
 
 | Artifact | Where it lives | What is committed instead |
 |---|---|---|
-| Evaluation networks | **GitHub Releases**, named by content hash | `NETS.md`: hash → training run → URL, and a pointer to the `STRENGTH.md` entry rather than a second copy of its numbers |
+| Evaluation networks | **GitHub Releases**, named by content hash | `NETS.md`: hash → training run → URL, and a pointer to the `STRENGTH.md` entry rather than a second copy of its numbers; each run's log under `nets/` |
 | Self-play data | **Object storage** | the shard manifests under `data/selfplay/` |
 | Game records, SPRT logs | local + object storage | `STRENGTH.md`: the verdict and the conditions it was reached under, plus positions the engine misplayed, as test fixtures |
 
-A `halfkp_256x2-32-32` network is almost entirely its feature transformer (`INPUT_DIM` × 256 × int16, about 61 MiB), and E3–E4 produce dozens across generations; self-play data runs to tens of GB per generation. Neither belongs in git. The registry and the manifests do: they are the provenance chain that the pre-release scan and a WCSC appeal document both need. **The ledger is the artifact that has to be version-controlled — the weights are not.**
+A `halfkp_256x2-32-32` network is almost entirely its feature transformer (`INPUT_DIM` × 256 × int16, about 61 MiB), and E3–E4 produce dozens across generations; self-play data runs to tens of GB per generation. Neither belongs in git. The registry, the training logs and the manifests do: they are the provenance chain that the pre-release scan and a WCSC appeal document both need. **The ledger is the artifact that has to be version-controlled — the weights are not.**
 
 ### Sparring opponents, and the run-vs-link boundary
 
