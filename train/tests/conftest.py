@@ -17,6 +17,13 @@ def small_shard(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="session")
+def small_manifest(small_shard: Path) -> Path:
+    """The manifest the example writes beside the small shard."""
+    (manifest,) = small_shard.parent.glob("manifest-*.txt")
+    return manifest
+
+
+@pytest.fixture(scope="session")
 def small_dump(small_shard: Path) -> list[list[str]]:
     return dump(small_shard)
 

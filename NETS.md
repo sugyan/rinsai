@@ -1,0 +1,35 @@
+# rinsai — the networks
+
+Every network put to an SPRT, newest first, **whatever the games said**: how
+many were tried is part of what a pass means.
+
+**A network is registered before its first SPRT.** That takes
+
+- an entry here;
+- the log of its training run, committed as `nets/<SHA-256>.jsonl`;
+- the manifests the log names, committed;
+- a tag on the commit the log gives as `rev_by_git`, or as `rev` where git gave
+  none, pushed.
+
+Nothing else shows it to be the product of our own data and trainer.
+⚠️ `xtask sprt` refuses a network unless this file and that log hold its
+SHA-256, and checks nothing else, not even that they are committed.
+
+A match of a fixed length (`--pairs`) reaches no verdict and plays any network.
+⚠️ One that chooses between candidates opens from lines the SPRT's set does not
+hold (`--openings`): another `--seed` only reorders the set, and at the same
+budgets the SPRT would play those games again and count them.
+
+An entry is headed by its tag. The last two rows come with the release, which
+names the file `<SHA-256>.nnue`, and with the verdict:
+
+```
+## net-<first 8 digits of the SHA-256>
+
+| | |
+|---|---|
+| SHA-256 | `<SHA-256>` |
+| training | [log](./nets/<SHA-256>.jsonl) |
+| file | <the release's URL> |
+| games | [<the entry's title>](./STRENGTH.md#<its anchor>) |
+```

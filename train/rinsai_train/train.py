@@ -1,17 +1,25 @@
-"""Trains a network on shards and writes it as the engine reads it.
+"""Trains a network on a dataset and writes it as the engine reads it.
 
-    uv run python -m rinsai_train.train --shards SHARD... --out DIR ...
+    uv run python -m rinsai_train.train --manifests MANIFEST... --out DIR ...
 
-writes into DIR `model.pt`, the float model's state, on the CPU whatever
-device trained it; `network.nnue`, the network file; and `log.jsonl`, one JSON
-object a line: the run's settings, shards and filter and how many records the
-filter keeps, each epoch's mean loss, then the network's SHA-256 and how far
-its evaluations lie from the float model's.
+trains on the shards the manifests list and writes into DIR `model.pt`, the
+float model's state, on the CPU whatever device trained it; `network.nnue`, the
+network file; and `log.jsonl`, one JSON object a line: the trainer's commit,
+what git answers for it, torch's and numpy's versions, the run's settings, its
+manifests by SHA-256, the filter and how many records it keeps; each epoch's
+mean loss, and that on the records held out; then the network's SHA-256 and how
+far its evaluations lie from the float model's.
+
+⚠️ A held-out loss compares runs that share λ, the scale, the filter and the
+shards held out, and no others.
 """
 
 import argparse
 import hashlib
 import json
+import os
+import re
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -21,7 +29,8 @@ import numpy as np
 import torch
 from torch.nn import functional
 
-from rinsai_train.data import Filter, Shards
+from rinsai_train import manifest
+from rinsai_train.data import Batch, Filter, Shards
 from rinsai_train.model import SUM_SCALE, Model, quantize
 from rinsai_train.network import MAX_HIDDEN, MAX_L1, Network, forward
 from rinsai_train.records import EVALUATION_MAX
@@ -58,28 +67,42 @@ def target(score: torch.Tensor, result: torch.Tensor, scale: int, lam: float) ->
     return lam * torch.sigmoid(score.float() / scale) + (1 - lam) * result.float() / 2
 
 
-def train(config: Config, shards: Shards, log: Callable[[dict], None]) -> Model:
-    """A model trained on `shards`, logging each epoch's mean loss."""
-    torch.manual_seed(config.seed)
+def batch_loss(model: Model, batch: Batch, config: Config) -> torch.Tensor:
+    """The model's mean loss on `batch`."""
     device = torch.device(config.device)
-    model = Model(config.l1, config.l2, config.l3).to(device)
+    logit = model(batch.black.to(device), batch.white.to(device), batch.side_to_move.to(device))
+    wanted = target(batch.score.to(device), batch.result.to(device), config.scale, config.lam)
+    return functional.binary_cross_entropy_with_logits(logit, wanted)
+
+
+@torch.no_grad()
+def mean_loss(model: Model, shards: Shards, config: Config) -> float:
+    """The model's mean loss on `shards`."""
+    batches = shards.batches(config.seed, 0, config.batch)
+    return sum(batch_loss(model, b, config).item() * len(b) for b in batches) / len(shards)
+
+
+def train(
+    config: Config, shards: Shards, log: Callable[[dict], None], held_out: Shards | None = None
+) -> Model:
+    """A model trained on `shards`, logging each epoch's mean loss, and the
+    loss on `held_out` of the model the epoch ends with."""
+    torch.manual_seed(config.seed)
+    model = Model(config.l1, config.l2, config.l3).to(config.device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
     for epoch in range(config.epochs):
         total = 0.0
         for batch in shards.batches(config.seed, epoch, config.batch):
-            logit = model(
-                batch.black.to(device), batch.white.to(device), batch.side_to_move.to(device)
-            )
-            wanted = target(
-                batch.score.to(device), batch.result.to(device), config.scale, config.lam
-            )
-            loss = functional.binary_cross_entropy_with_logits(logit, wanted)
+            loss = batch_loss(model, batch, config)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
             model.clip_()
             total += loss.item() * len(batch)
-        log({"epoch": epoch, "loss": total / len(shards)})
+        entry = {"epoch": epoch, "loss": total / len(shards)}
+        if held_out:
+            entry["held_out_loss"] = mean_loss(model, held_out, config)
+        log(entry)
     return model
 
 
@@ -95,12 +118,52 @@ def agreement(model: Model, network: Network, shards: Shards, config: Config) ->
     return {"positions": len(batch), "mean_cp": float(error.mean()), "max_cp": float(error.max())}
 
 
+def source_rev(directory: Path) -> str:
+    """The newest commit touching `directory`, with a note on stderr while no
+    remote-tracking branch holds it. Refused while a file in there, dotfiles
+    aside, is modified, staged or untracked."""
+    # Under a git hook these can name another index or repository.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+    def git(*args: str) -> str:
+        paths = ("--", ".", ":(exclude,glob)**/.*")
+        command = ["git", "--no-optional-locks", "-C", str(directory), *args, *paths]
+        done = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise ValueError(done.stderr.strip())
+        return done.stdout.strip()
+
+    if git("status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("its sources have uncommitted changes")
+    rev = git("rev-list", "-1", "HEAD")
+    if not rev:
+        raise ValueError("no commit holds its sources")
+    if git("rev-list", "-1", rev, "--not", "--remotes"):
+        print(f"train: the trainer's commit {rev} is on no remote branch: push it", file=sys.stderr)
+    return rev
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="python -m rinsai_train.train",
-        description="Trains a network on shards and writes it as the engine reads it.",
+        description="Trains a network on a dataset and writes it as the engine reads it.",
     )
-    parser.add_argument("--shards", type=Path, nargs="+", required=True, metavar="SHARD")
+    parser.add_argument(
+        "--manifests",
+        type=Path,
+        nargs="+",
+        action="extend",
+        required=True,
+        metavar="MANIFEST",
+        help="the dataset's manifests, each with the shards it lists beside it",
+    )
+    parser.add_argument(
+        "--held-out",
+        type=int,
+        required=True,
+        metavar="N",
+        help="keep the first N shards out of training, and log each epoch's loss on them",
+    )
     parser.add_argument("--out", type=Path, required=True, metavar="DIR")
     parser.add_argument("--l1", type=int, default=256, help="each view's width")
     parser.add_argument("--l2", type=int, default=32)
@@ -116,6 +179,9 @@ def main(argv: list[str] | None = None) -> None:
         "--lambda", dest="lam", type=float, required=True, help="the score's share of the target"
     )
     parser.add_argument("--device", default="cpu", help="the torch device to train on")
+    parser.add_argument(
+        "--rev", metavar="SHA", help="the commit that holds the trainer, where git does not say"
+    )
     parser.add_argument("--keep-in-check", action="store_true")
     parser.add_argument("--keep-captures", action="store_true")
     parser.add_argument("--max-score", type=int, default=EVALUATION_MAX)
@@ -144,6 +210,18 @@ def main(argv: list[str] | None = None) -> None:
     held = [name for name in OUTPUTS if (args.out / name).exists()]
     if held:
         parser.error(f"{args.out} already holds {', '.join(held)}")
+    try:
+        rev_by_git = source_rev(Path(__file__).parent)
+    except (OSError, ValueError) as error:
+        if args.rev is None:
+            parser.error(
+                f"no commit describes this trainer: {error}; commit and push, or pass --rev"
+            )
+        rev_by_git = str(error)
+    if args.rev is None:
+        args.rev = rev_by_git
+    elif not re.fullmatch("[0-9a-f]{40}", args.rev):
+        parser.error(f"--rev {args.rev} is not a full lower-case commit hash")
 
     config = Config(
         l1=args.l1,
@@ -163,10 +241,14 @@ def main(argv: list[str] | None = None) -> None:
         max_score=args.max_score,
     )
     try:
-        shards = Shards(args.shards, keep)
+        paths, digests = manifest.shards(args.manifests)
+        if not 0 <= args.held_out < len(paths):
+            parser.error(f"--held-out must be 0 to {len(paths) - 1}, of {len(paths)} shards")
+        held_out = Shards(paths[: args.held_out], keep)
+        shards = Shards(paths[args.held_out :], keep)
     except (OSError, ValueError) as error:
         sys.exit(f"train: {error}")
-    if not len(shards):
+    if not shards or args.held_out and not held_out:
         sys.exit("train: the filter keeps no record")
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -182,13 +264,21 @@ def main(argv: list[str] | None = None) -> None:
 
         log(
             {
+                "rev": args.rev,
+                "rev_by_git": rev_by_git,
+                "torch": torch.__version__,
+                "numpy": np.__version__,
                 "config": asdict(config),
-                "shards": [str(path) for path in args.shards],
+                "manifests": [
+                    {"path": str(path), "sha256": digest}
+                    for path, digest in zip(args.manifests, digests, strict=True)
+                ],
                 "filter": asdict(keep),
                 "records": len(shards),
+                "held_out": {"shards": args.held_out, "records": len(held_out)},
             }
         )
-        model = train(config, shards, log)
+        model = train(config, shards, log, held_out)
         state = {name: value.cpu() for name, value in model.state_dict().items()}
         torch.save(state, args.out / "model.pt")
         network = quantize(model, config.scale)

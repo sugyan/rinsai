@@ -3,9 +3,10 @@
 Rules an implementation session must follow. The plan is [DESIGN.md](./DESIGN.md),
 what is frozen is [CONVENTIONS.md](./CONVENTIONS.md), why is
 [FAQ.md](./FAQ.md). **What is next, deferred or broken is a GitHub
-issue** — `gh issue list`. What landed is `git log` and the pull requests, and
-**what the games said is [STRENGTH.md](./STRENGTH.md)** — the one record that
-cannot be re-derived from a checkout.
+issue** — `gh issue list`. What landed is `git log` and the pull requests.
+**What the games said is [STRENGTH.md](./STRENGTH.md), and what trained each
+network is [NETS.md](./NETS.md)** — the two records that cannot be re-derived
+from a checkout.
 
 ## 1. What rinsai is
 

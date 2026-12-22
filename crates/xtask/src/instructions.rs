@@ -10,6 +10,10 @@
 //! ⚠️ **Instructions, not time.** How well a count stands in for time is not
 //! measured here.
 //!
+//! ⚠️ **With a network the ratio holds for this kind of machine.** Inference
+//! has separate code for each vector instruction set, and only the one in use
+//! here is counted.
+//!
 //! ⚠️ **The positions come from the baseline playing itself**, both seats,
 //! from the opening set at the gate's budget — not from a gate's own games —
 //! and are drawn uniformly from every position a side moved from in those
@@ -33,6 +37,7 @@ use crate::referee::{self, EndReason, GameRecord, MatchControl};
 use crate::rng;
 use crate::runner::{load_openings, parse_u64};
 use crate::schedule;
+use crate::seat::{self, Seat};
 use crate::usi::{GoSpec, UsiEngine};
 
 const DEFAULT_POSITIONS: usize = 120;
@@ -117,6 +122,10 @@ fn measure(args: &Args) -> Result<(), String> {
             .ok_or_else(|| format!("no engine `{id}` in {}", args.config_path.display()))
     };
     let (candidate, baseline) = (find(&args.candidate)?, find(&args.baseline)?);
+    let seats = seat::seats(candidate, baseline)?;
+    for seat in &seats {
+        println!("{seat}");
+    }
     let toolchain = same_toolchain(&candidate.path, &baseline.path)?;
     let valgrind = Command::new("valgrind")
         .arg("--version")
@@ -143,6 +152,15 @@ fn measure(args: &Args) -> Result<(), String> {
     let plans: Vec<_> = schedule::pairings(openings.len(), args.seed)
         .take(args.positions)
         .collect();
+    let setup = |engine: &EngineConfig| {
+        let depth_1 = GoSpec::Depth {
+            depth: 1,
+            hang_timeout: args.move_timeout,
+        };
+        count(engine, "startpos", depth_1, args.move_timeout)
+    };
+    // Before the games, which a candidate that does not launch would waste.
+    let setups = [setup(baseline)?, setup(candidate)?];
     let games = parallel(args.concurrency, &plans, |[plan, _]| {
         self_play(args, baseline, &openings[plan.opening]).map(|record| SelfPlay {
             pair: plan.pair,
@@ -186,14 +204,6 @@ fn measure(args: &Args) -> Result<(), String> {
         nodes,
         hang_timeout: args.move_timeout,
     };
-    let setup = |engine: &EngineConfig| {
-        let depth_1 = GoSpec::Depth {
-            depth: 1,
-            hang_timeout: args.move_timeout,
-        };
-        count(engine, "startpos", depth_1, args.move_timeout)
-    };
-    let setups = [setup(baseline)?, setup(candidate)?];
     let runs: Vec<(&EngineConfig, u64, &Sample)> = samples
         .iter()
         .flat_map(|s| [(baseline, setups[0], s), (candidate, setups[1], s)])
@@ -232,7 +242,7 @@ fn measure(args: &Args) -> Result<(), String> {
         matched,
     };
 
-    let log_path = write_log(args, candidate, baseline, &toolchain, &games, &report)?;
+    let log_path = write_log(args, &seats, &toolchain, &games, &report)?;
     println!(
         "candidate/baseline at {} nodes: {:.5} [{:.5}, {:.5}] (95%, {RESAMPLES} resamples of the \
          {} games the positions came from; the {} games searched {} positions)",
@@ -507,13 +517,16 @@ fn parallel<T: Sync, R: Send>(
 
 fn write_log(
     args: &Args,
-    candidate: &EngineConfig,
-    baseline: &EngineConfig,
+    seats: &[Seat<'_>; 2],
     toolchain: &str,
     games: &[SelfPlay],
     report: &Report,
 ) -> Result<PathBuf, String> {
     use std::io::Write as _;
+    #[cfg(target_arch = "x86_64")]
+    let avx2 = is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let avx2 = false;
     let dir = PathBuf::from("logs").join(format!(
         "instructions-{}-{}-{}-vs-{}",
         std::time::SystemTime::now()
@@ -529,13 +542,10 @@ fn write_log(
     let mut log =
         std::fs::File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let mut lines = vec![
-        JsonObject::new()
-            .str("type", "params")
-            .str("candidate", &args.candidate)
-            .str("candidate_path", &candidate.path.display().to_string())
-            .str("baseline", &args.baseline)
-            .str("baseline_path", &baseline.path.display().to_string())
+        seat::params(seats)
             .str("toolchain", toolchain)
+            .str("arch", std::env::consts::ARCH)
+            .bool("avx2", avx2)
             .str("openings", &args.openings_path.display().to_string())
             .u64("positions", args.positions as u64)
             .u64("seed", args.seed)

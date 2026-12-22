@@ -26,6 +26,7 @@ use crate::referee::{
     self, EndReason, GameRecord, MAX_GAME_PLIES, MatchControl, TimeControl, Winner,
 };
 use crate::schedule::{self, GamePlan};
+use crate::seat::{self, Seat};
 use crate::sprt::{self, PairCounts, Status};
 use crate::usi::UsiEngine;
 
@@ -174,6 +175,24 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    let seats = match seat::seats(candidate, baseline) {
+        Ok(seats) => seats,
+        Err(e) => {
+            eprintln!("sprt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // A fixed-length match reaches no verdict, so it may play any network.
+    if args.pairs.is_none()
+        && let Err(e) = seats.iter().try_for_each(Seat::check_registered)
+    {
+        eprintln!("sprt: {e}");
+        return ExitCode::FAILURE;
+    }
+    for seat in &seats {
+        println!("{seat}");
+    }
+
     let openings = match load_openings(&args.openings_path) {
         Ok(openings) => openings,
         Err(e) => {
@@ -248,12 +267,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     {
         use std::io::Write as _;
-        let mut params = JsonObject::new()
-            .str("type", "params")
-            .str("candidate", &args.candidate)
-            .str("candidate_path", &candidate.path.display().to_string())
-            .str("baseline", &args.baseline)
-            .str("baseline_path", &baseline.path.display().to_string());
+        let mut params = seat::params(&seats);
         // A discriminator, so a reader never has to infer the mode from which
         // keys happen to be present.
         params = match args.control {
@@ -289,7 +303,10 @@ pub fn run(args: &[String]) -> ExitCode {
             .bool("fixed_length", args.pairs.is_some())
             .u64("concurrency", args.concurrency as u64)
             .finish();
-        let _ = writeln!(log, "{params}");
+        if let Err(e) = writeln!(log, "{params}") {
+            eprintln!("sprt: write {}: {e}", log_path.display());
+            return ExitCode::FAILURE;
+        }
     }
 
     let next = AtomicUsize::new(0);
@@ -356,13 +373,16 @@ pub fn run(args: &[String]) -> ExitCode {
                     let candidate_flagged = candidate_points(record, candidate_black) == 0;
                     flag_falls[usize::from(!candidate_flagged)] += 1;
                 }
-                log_game(
+                if let Err(e) = log_game(
                     &mut log,
                     &outcome.plans[game_index],
                     game_index,
                     record,
                     candidate_black,
-                );
+                ) {
+                    stop.store(true, Ordering::Relaxed);
+                    fatal.get_or_insert(format!("write {}: {e}", log_path.display()));
+                }
             }
             let llr = sprt::llr(&counts, args.elo.0, args.elo.1);
             println!(
@@ -586,7 +606,7 @@ fn log_game(
     game_index: usize,
     record: &GameRecord,
     candidate_black: bool,
-) {
+) -> std::io::Result<()> {
     let mut object = JsonObject::new()
         .str("type", "game")
         .u64("pair", plan.pair)
@@ -629,7 +649,7 @@ fn log_game(
     if let Some(detail) = &record.detail {
         object = object.str("detail", detail);
     }
-    let _ = writeln!(log, "{}", object.finish());
+    writeln!(log, "{}", object.finish())
 }
 
 /// Whole milliseconds, which is the resolution the protocol speaks in.
@@ -1181,7 +1201,8 @@ mod tests {
             1,
             &game,
             true,
-        );
+        )
+        .expect("a Vec takes any write");
         let line = String::from_utf8(log).expect("utf-8");
         assert!(line.contains(r#""reason":"FlagFall""#), "{line}");
         assert!(line.contains(r#""black_ms":1500"#), "{line}");

@@ -8,7 +8,9 @@
 # Anything else is a hard error, never skipped — an ignored option key would
 # silently change match conditions. Engine keys: name, path, args. Options
 # are sent as `setoption` in file order; a name the engine did not declare
-# in its `usi` reply is warned about on stderr.
+# in its `usi` reply is warned about on stderr, or refused where it differs
+# from a declared one only in case. A rinsai network is refused anywhere but
+# in `EvalFile`.
 #
 # ⚠️ Paths must be ABSOLUTE. A git worktree under .claude/worktrees/ is two
 # levels deeper than the main checkout, so `../benchmarks` resolves
@@ -30,6 +32,15 @@ path = "/Users/you/dev/sugyan/shogi/rinsai/target/release/rinsai"
 
 [engines.rinsai-dev-b.options]
 USI_Hash = "256"
+
+# The same binary evaluating with a network.
+[engines.rinsai-net]
+name = "rinsai (current build, with a network)"
+path = "/Users/you/dev/sugyan/shogi/rinsai/target/release/rinsai"
+
+[engines.rinsai-net.options]
+USI_Hash = "256"
+EvalFile = "/Users/you/dev/sugyan/shogi/rinsai/nets/SHA-256.nnue"
 
 # GPL sparring binaries live in the local-only ../benchmarks repository and
 # are only ever run as separate processes — nothing GPL is linked or shipped.

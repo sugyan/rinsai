@@ -1,6 +1,7 @@
 """What the tests share: the repository's Rust tools, and readers of the lines
 they print."""
 
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -40,6 +41,22 @@ def dump(shard: Path) -> list[list[str]]:
     """`rinsai-selfplay dump`'s lines, split into their fields."""
     out = cargo_run("rinsai-selfplay", ["dump", str(shard)]).stdout
     return [line.split("\t") for line in out.splitlines()]
+
+
+def write_dataset(directory: Path, shards: list[np.ndarray], seed: int = 1) -> Path:
+    """Writes `shards`, each records as `read_shard` gives them, into
+    `directory` with a manifest that lists them as `seed`'s, and returns the
+    manifest."""
+    lines = ["rinsai-selfplay manifest", "format 1", f"seed {seed:#018x}"]
+    for index, raw in enumerate(shards):
+        written = raw.tobytes()
+        (directory / f"shard-{index:06d}.bin").write_bytes(written)
+        digest = hashlib.sha256(written).hexdigest()
+        lines.append(f"shard {index} records {len(raw)} sha256 {digest}")
+    lines.append(f"records {sum(map(len, shards))}")
+    manifest = directory / "manifest.txt"
+    manifest.write_text("".join(f"{line}\n" for line in lines))
+    return manifest
 
 
 def evaluate(network: Path, sfens: list[str]) -> tuple[np.ndarray, list, list]:

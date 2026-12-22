@@ -17,7 +17,8 @@ it claimed. Both are what stop the same ground being covered twice.
 
 **What an entry carries**, because a number without its conditions cannot be
 compared against another one: the two revs and their `bench` fingerprints, the
-control and the opening set, the bounds, and the counts the run stopped on.
+SHA-256 of each network that played, the control and the opening set, the
+bounds, and the counts the run stopped on.
 ⚠️ **Never how long the run took.** A machine that was not quiet times
 nothing, and only a fixed-node result is machine-independent. A *time control*
 is different: it is one of the conditions, and a gate played under one records
