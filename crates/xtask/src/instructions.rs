@@ -152,6 +152,15 @@ fn measure(args: &Args) -> Result<(), String> {
     let plans: Vec<_> = schedule::pairings(openings.len(), args.seed)
         .take(args.positions)
         .collect();
+    let setup = |engine: &EngineConfig| {
+        let depth_1 = GoSpec::Depth {
+            depth: 1,
+            hang_timeout: args.move_timeout,
+        };
+        count(engine, "startpos", depth_1, args.move_timeout)
+    };
+    // Before the games, which a candidate that does not launch would waste.
+    let setups = [setup(baseline)?, setup(candidate)?];
     let games = parallel(args.concurrency, &plans, |[plan, _]| {
         self_play(args, baseline, &openings[plan.opening]).map(|record| SelfPlay {
             pair: plan.pair,
@@ -195,14 +204,6 @@ fn measure(args: &Args) -> Result<(), String> {
         nodes,
         hang_timeout: args.move_timeout,
     };
-    let setup = |engine: &EngineConfig| {
-        let depth_1 = GoSpec::Depth {
-            depth: 1,
-            hang_timeout: args.move_timeout,
-        };
-        count(engine, "startpos", depth_1, args.move_timeout)
-    };
-    let setups = [setup(baseline)?, setup(candidate)?];
     let runs: Vec<(&EngineConfig, u64, &Sample)> = samples
         .iter()
         .flat_map(|s| [(baseline, setups[0], s), (candidate, setups[1], s)])
@@ -522,6 +523,10 @@ fn write_log(
     report: &Report,
 ) -> Result<PathBuf, String> {
     use std::io::Write as _;
+    #[cfg(target_arch = "x86_64")]
+    let avx2 = is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let avx2 = false;
     let dir = PathBuf::from("logs").join(format!(
         "instructions-{}-{}-{}-vs-{}",
         std::time::SystemTime::now()
@@ -540,6 +545,7 @@ fn write_log(
         seat::params(seats)
             .str("toolchain", toolchain)
             .str("arch", std::env::consts::ARCH)
+            .bool("avx2", avx2)
             .str("openings", &args.openings_path.display().to_string())
             .u64("positions", args.positions as u64)
             .u64("seed", args.seed)

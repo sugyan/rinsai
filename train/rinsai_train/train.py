@@ -5,10 +5,10 @@
 trains on the shards the manifests list and writes into DIR `model.pt`, the
 float model's state, on the CPU whatever device trained it; `network.nnue`, the
 network file; and `log.jsonl`, one JSON object a line: the trainer's commit,
-torch's and numpy's versions, the run's settings, its manifests by SHA-256, the
-filter and how many records it keeps; each epoch's mean loss, and that on the
-records held out; then the network's SHA-256 and how far its evaluations lie
-from the float model's.
+what git answers for it, torch's and numpy's versions, the run's settings, its
+manifests by SHA-256, the filter and how many records it keeps; each epoch's
+mean loss, and that on the records held out; then the network's SHA-256 and how
+far its evaluations lie from the float model's.
 
 ⚠️ A held-out loss compares runs that share λ, the scale, the filter and the
 shards held out, and no others.
@@ -119,8 +119,9 @@ def agreement(model: Model, network: Network, shards: Shards, config: Config) ->
 
 
 def source_rev(directory: Path) -> str:
-    """The newest commit touching `directory`. Refused while a file in there,
-    dotfiles aside, is modified, staged or untracked."""
+    """The newest commit touching `directory`, with a note on stderr while no
+    remote-tracking branch holds it. Refused while a file in there, dotfiles
+    aside, is modified, staged or untracked."""
     # Under a git hook these can name another index or repository.
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
 
@@ -137,6 +138,8 @@ def source_rev(directory: Path) -> str:
     rev = git("rev-list", "-1", "HEAD")
     if not rev:
         raise ValueError("no commit holds its sources")
+    if git("rev-list", "-1", rev, "--not", "--remotes"):
+        print(f"train: the trainer's commit {rev} is on no remote branch: push it", file=sys.stderr)
     return rev
 
 
@@ -149,6 +152,7 @@ def main(argv: list[str] | None = None) -> None:
         "--manifests",
         type=Path,
         nargs="+",
+        action="extend",
         required=True,
         metavar="MANIFEST",
         help="the dataset's manifests, each with the shards it lists beside it",
@@ -206,13 +210,16 @@ def main(argv: list[str] | None = None) -> None:
     held = [name for name in OUTPUTS if (args.out / name).exists()]
     if held:
         parser.error(f"{args.out} already holds {', '.join(held)}")
-    if args.rev is None:
-        try:
-            args.rev = source_rev(Path(__file__).parent)
-        except (OSError, ValueError) as error:
+    try:
+        rev_by_git = source_rev(Path(__file__).parent)
+    except (OSError, ValueError) as error:
+        if args.rev is None:
             parser.error(
                 f"no commit describes this trainer: {error}; commit and push, or pass --rev"
             )
+        rev_by_git = str(error)
+    if args.rev is None:
+        args.rev = rev_by_git
     elif not re.fullmatch("[0-9a-f]{40}", args.rev):
         parser.error(f"--rev {args.rev} is not a full lower-case commit hash")
 
@@ -234,7 +241,7 @@ def main(argv: list[str] | None = None) -> None:
         max_score=args.max_score,
     )
     try:
-        paths = manifest.shards(args.manifests)
+        paths, digests = manifest.shards(args.manifests)
         if not 0 <= args.held_out < len(paths):
             parser.error(f"--held-out must be 0 to {len(paths) - 1}, of {len(paths)} shards")
         held_out = Shards(paths[: args.held_out], keep)
@@ -258,11 +265,13 @@ def main(argv: list[str] | None = None) -> None:
         log(
             {
                 "rev": args.rev,
+                "rev_by_git": rev_by_git,
                 "torch": torch.__version__,
                 "numpy": np.__version__,
                 "config": asdict(config),
                 "manifests": [
-                    {"path": str(path), "sha256": manifest.sha256(path)} for path in args.manifests
+                    {"path": str(path), "sha256": digest}
+                    for path, digest in zip(args.manifests, digests, strict=True)
                 ],
                 "filter": asdict(keep),
                 "records": len(shards),

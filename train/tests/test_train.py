@@ -193,20 +193,24 @@ def test_shards_held_out_are_measured_and_not_trained_on(small_shard, tmp_path):
     makes, and its last epoch logs the mean loss on that shard of the model in
     `model.pt`.
 
-    ⚠️ One shard's loss is told from the other's only where they differ, so
-    they are asserted to.
+    ⚠️ One shard's loss is told from the other's only where they differ, and a
+    shard read without the filter only where it holds what the filter skips,
+    so both are asserted.
 
     Sabotage: training on every shard turned this red; so did holding out the
     last shard, measuring the loss on the shards trained on, before the epoch
-    or as the mean of the batches' means, and training on it."""
+    or as the mean of the batches' means, training on it, and leaving either
+    side's shards unfiltered."""
     raw = read_shard(small_shard)
     parts = np.array_split(raw, [len(raw) // 3])
+    kept = [part[Filter().keep(decode(part))] for part in parts]
+    assert all(len(some) < len(part) for some, part in zip(kept, parts, strict=True))
     both, second = tmp_path / "both", tmp_path / "second"
     networks, logs = [], []
     for directory, shards, extra in ((both, parts, ["--held-out", "1"]), (second, parts[1:], [])):
         directory.mkdir()
         args = arguments(write_dataset(directory, shards), directory / "run") + extra
-        args += ["--max-score", str(MATE)]
+        args = [arg for arg in args if arg not in ("--keep-in-check", "--keep-captures")]
         args[args.index("--epochs") + 1] = "2"
         main(args)
         networks.append((directory / "run" / "network.nnue").read_bytes())
@@ -214,13 +218,13 @@ def test_shards_held_out_are_measured_and_not_trained_on(small_shard, tmp_path):
     assert networks[0] == networks[1]
     held, alone = logs
     assert [e["loss"] for e in held[1:-1]] == [e["loss"] for e in alone[1:-1]]
-    assert held[0]["records"] == len(parts[1])
-    assert held[0]["held_out"] == {"shards": 1, "records": len(parts[0])}
+    assert held[0]["records"] == len(kept[1])
+    assert held[0]["held_out"] == {"shards": 1, "records": len(kept[0])}
 
     model = Model(*SHAPE)
     model.load_state_dict(torch.load(both / "run" / "model.pt"))
     losses = []
-    for part in parts:
+    for part in kept:
         records = decode(part)
         views = [torch.from_numpy(halfkp(records, view)) for view in (0, 1)]
         with torch.no_grad():
@@ -345,18 +349,21 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
     )
 
 
-def test_the_trainers_rev_is_the_newest_commit_that_touched_its_sources(tmp_path, monkeypatch):
+def test_the_trainers_rev_is_the_newest_commit_that_touched_its_sources(
+    tmp_path, monkeypatch, capsys
+):
     """Catches a run recorded under a commit that does not hold what ran: the
     commit given is the newest that touched the directory, whatever has changed
     beside it, and there is none while a file in there is modified, staged or
     new, where git keeps no file of it, or outside a repository. A `.DS_Store`
     is no such file, and a repository the environment names is not the one
-    asked about.
+    asked about. One no remote branch holds is given with a note on stderr.
 
     Sabotage: giving the commit checked out turned this red; so did passing
     over any change, a new file or a staged one, refusing for a change beside
     the directory or for the `.DS_Store`, passing over git's failure or its
-    naming no commit, and leaving git the environment's `GIT_DIR`."""
+    naming no commit, leaving git the environment's `GIT_DIR`, and noting no
+    commit or every one."""
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -385,6 +392,10 @@ def test_the_trainers_rev_is_the_newest_commit_that_touched_its_sources(tmp_path
     (sources / ".DS_Store").touch()
     assert rev != git("rev-parse", "HEAD")
     assert source_rev(sources) == rev
+    assert f"{rev} is on no remote branch" in capsys.readouterr().err
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    assert source_rev(sources) == rev
+    assert capsys.readouterr().err == ""
     with pytest.raises(ValueError, match="no commit holds its sources"):
         source_rev(ignored)
     (sources / "a.py").write_text("2\n")
@@ -403,30 +414,70 @@ def test_a_run_that_is_given_no_rev_asks_git_for_its_trainers(
     small_manifest, tmp_path, monkeypatch, capsys
 ):
     """Catches a run logging no commit, or one of another directory's, and one
-    going on where there is none to log.
+    going on where there is none to log; and a run given one logging it without
+    what git answers, a commit or why there is none.
 
     Sabotage: going on without one turned this red; so did asking about the
-    working directory, and leaving the commit out of the log."""
-    args = arguments(small_manifest, tmp_path / "run")
-    at = args.index("--rev")
-    del args[at : at + 2]
-    args[args.index("--epochs") + 1] = "1"
+    working directory, leaving the commit or git's answer out of the log,
+    asking git only where none is given, and logging its answer in place of
+    the one given."""
+
+    def revs(out: str, *given: str) -> tuple[str, str]:
+        """The commit a run into `out` logs, and git's answer."""
+        args = arguments(small_manifest, tmp_path / out)
+        at = args.index("--rev")
+        args[at : at + 2] = given
+        args[args.index("--epochs") + 1] = "1"
+        main(args)
+        with open(tmp_path / out / "log.jsonl") as log:
+            first = json.loads(log.readline())
+        return first["rev"], first["rev_by_git"]
 
     def none(directory: Path) -> str:
         raise ValueError("no such commit")
 
     monkeypatch.setattr(trainer, "source_rev", none)
     with pytest.raises(SystemExit) as refused:
-        main(args)
+        revs("none")
     assert refused.value.code == 2
     assert "no such commit; commit and push, or pass --rev" in capsys.readouterr().err
-    assert not (tmp_path / "run").exists()
+    assert not (tmp_path / "none").exists()
+    assert revs("given", "--rev", REV) == (REV, "no such commit")
 
-    package = Path(trainer.__file__).parent
-    monkeypatch.setattr(trainer, "source_rev", {package: REV}.__getitem__)
+    package, found = Path(trainer.__file__).parent, REV[::-1]
+    monkeypatch.setattr(trainer, "source_rev", {package: found}.__getitem__)
+    assert revs("found") == (found, found)
+    assert revs("both", "--rev", REV) == (REV, found)
+
+
+def test_the_log_names_every_manifest_as_it_was_read(small_shard, tmp_path, monkeypatch):
+    """Catches the log naming other manifests than the run read: one given by
+    a second `--manifests`, and one changed or gone by the time the shards are
+    read, are logged as they were.
+
+    Sabotage: letting a second `--manifests` replace the first turned this
+    red; so did hashing the manifests once the shards are read."""
+    manifests = []
+    for seed, records in enumerate(np.array_split(read_shard(small_shard), 2)):
+        directory = tmp_path / str(seed)
+        directory.mkdir()
+        manifests.append(write_dataset(directory, [records], seed))
+    wanted = [
+        {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        for path in manifests
+    ]
+
+    def meanwhile(paths, keep) -> Shards:
+        manifests[0].write_text("another branch's\n")
+        manifests[1].unlink(missing_ok=True)
+        return Shards(paths, keep)
+
+    monkeypatch.setattr(trainer, "Shards", meanwhile)
+    args = arguments(manifests[0], tmp_path / "run") + ["--manifests", str(manifests[1])]
+    args[args.index("--epochs") + 1] = "1"
     main(args)
     with open(tmp_path / "run" / "log.jsonl") as log:
-        assert json.loads(log.readline())["rev"] == REV
+        assert json.loads(log.readline())["manifests"] == wanted
 
 
 @pytest.mark.parametrize("device", ["cuda", "mps"])

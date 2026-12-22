@@ -155,7 +155,8 @@ pub enum EngineError {
     Protocol(String),
     /// An `info string error: …` line before `readyok`.
     Reported(String),
-    /// An option set to a network, which the engine does not declare.
+    /// An option the engine does not declare, set to a network or named as one
+    /// it declares but for case.
     Undeclared(String),
 }
 
@@ -170,7 +171,11 @@ impl std::fmt::Display for EngineError {
             Self::Protocol(line) => write!(f, "unreadable protocol line: {line}"),
             Self::Reported(line) => write!(f, "reported before readyok: {line}"),
             Self::Undeclared(option) => {
-                write!(f, "option `{option}` names a network and is not declared")
+                write!(
+                    f,
+                    "option `{option}` is not declared, and names a network or differs from a \
+                     declared one only in case"
+                )
             }
         }
     }
@@ -199,13 +204,12 @@ impl std::fmt::Debug for UsiEngine {
 impl UsiEngine {
     /// Spawn and handshake: `usi`/`usiok`, every configured option in the
     /// given order, `isready`/`readyok`, `usinewgame`. An option name the
-    /// engine did not declare is a stderr warning, unless its value is a
-    /// network — the declared list is how a casing typo surfaces before it
-    /// silently changes match conditions.
+    /// engine did not declare is a stderr warning.
     ///
     /// ⚠️ An `info string error:` line before `readyok` fails the launch, and
-    /// so does a network in an undeclared option: the engine that could not
-    /// load what an option named plays on without it.
+    /// so does an undeclared option that names a network or differs from a
+    /// declared one only in case: an engine that did not take what an option
+    /// gave it plays on without it.
     pub fn launch(
         label: &str,
         path: &Path,
@@ -270,7 +274,9 @@ impl UsiEngine {
         }
         for (key, value) in options {
             if !declared.iter().any(|d| d == key) {
-                if network_path(value).is_some() {
+                if declared.iter().any(|d| d.eq_ignore_ascii_case(key))
+                    || network_path(value).is_some()
+                {
                     return Err(EngineError::Undeclared(key.clone()));
                 }
                 eprintln!(
@@ -754,26 +760,32 @@ mod tests {
     }
 
     /// Catches an engine playing on without a network it was given under a
-    /// name it does not declare. Anything else under such a name is sent.
+    /// name it does not declare, or without what it was given under a declared
+    /// name in another case. Every other option is sent, declared or not: the
+    /// script reports an error unless one came.
     ///
-    /// Sabotage: only warning of the network turned this red; so did refusing
-    /// any option that is not declared, and refusing a network in one that is.
+    /// Sabotage: only warning of the network turned this red; so did only
+    /// warning of the name in another case, refusing any option that is not
+    /// declared, refusing a network in one that is, sending no option, and
+    /// sending none that is not declared.
     #[test]
     fn a_network_in_an_undeclared_option_fails_the_launch() {
-        let script = r#"while read line; do
+        let script = r#"sent=; while read line; do
             case "$line" in
                 usi) echo "option name EvalFile type filename"; echo usiok ;;
-                isready) echo readyok ;;
+                setoption*) sent=1 ;;
+                isready) [ $sent ] || echo "info string error: no option"; echo readyok ;;
                 quit) exit 0 ;;
             esac
         done"#;
         let file = std::env::temp_dir().join(format!("xtask-usi-{}.nnue", std::process::id()));
         std::fs::write(&file, b"RINSAINN").expect("writable");
         let network = file.display().to_string();
-        let [declared, undeclared, harmless] = [
+        let [declared, harmless, undeclared, miscased] = [
             ("EvalFile", network.as_str()),
-            ("Evalfile", network.as_str()),
             ("Threads", "1"),
+            ("Network", network.as_str()),
+            ("Evalfile", "gone.nnue"),
         ]
         .map(|(option, value)| {
             let args = ["-c".to_owned(), script.to_owned()];
@@ -783,9 +795,11 @@ mod tests {
         std::fs::remove_file(&file).expect("written above");
         assert!(declared.is_ok(), "{declared:?}");
         assert!(harmless.is_ok(), "{harmless:?}");
-        assert!(
-            matches!(&undeclared, Err(EngineError::Undeclared(option)) if option == "Evalfile"),
-            "{undeclared:?}"
-        );
+        for (launched, name) in [(undeclared, "Network"), (miscased, "Evalfile")] {
+            assert!(
+                matches!(&launched, Err(EngineError::Undeclared(option)) if option == name),
+                "{launched:?}"
+            );
+        }
     }
 }

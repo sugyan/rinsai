@@ -43,10 +43,11 @@ def dump(shard: Path) -> list[list[str]]:
     return [line.split("\t") for line in out.splitlines()]
 
 
-def write_dataset(directory: Path, shards: list[np.ndarray]) -> Path:
+def write_dataset(directory: Path, shards: list[np.ndarray], seed: int = 1) -> Path:
     """Writes `shards`, each records as `read_shard` gives them, into
-    `directory` with a manifest that lists them, and returns the manifest."""
-    lines = ["rinsai-selfplay manifest", "format 1"]
+    `directory` with a manifest that lists them as `seed`'s, and returns the
+    manifest."""
+    lines = ["rinsai-selfplay manifest", "format 1", f"seed {seed:#018x}"]
     for index, raw in enumerate(shards):
         written = raw.tobytes()
         (directory / f"shard-{index:06d}.bin").write_bytes(written)

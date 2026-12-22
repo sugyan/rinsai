@@ -8,8 +8,9 @@
 # Anything else is a hard error, never skipped — an ignored option key would
 # silently change match conditions. Engine keys: name, path, args. Options
 # are sent as `setoption` in file order; a name the engine did not declare
-# in its `usi` reply is warned about on stderr, or refused where its value is
-# a rinsai network.
+# in its `usi` reply is warned about on stderr, or refused where it differs
+# from a declared one only in case. A rinsai network is refused anywhere but
+# in `EvalFile`.
 #
 # ⚠️ Paths must be ABSOLUTE. A git worktree under .claude/worktrees/ is two
 # levels deeper than the main checkout, so `../benchmarks` resolves

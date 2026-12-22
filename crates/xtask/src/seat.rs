@@ -47,19 +47,36 @@ pub(crate) fn params(seats: &[Seat<'_>; 2]) -> JsonObject {
 }
 
 impl<'a> Seat<'a> {
-    /// Refuses a network among the arguments: the engine takes one in a match
-    /// only as an option, and would play without it, saying so on stderr alone.
+    /// Refuses a network the engine would play without: one in an argument or
+    /// in another option than `EvalFile`, and one at a relative path, which the
+    /// engine may open from another directory than this process.
     fn new(role: &'static str, engine: &'a EngineConfig) -> Result<Self, String> {
         let refused = |e: String| format!("engine `{}`: {e}", engine.id);
-        if let Some(path) = engine.args.iter().find_map(|arg| network_path(arg)) {
-            return Err(refused(format!(
-                "{} in its args, where a network is ignored: set the option `EvalFile`",
-                path.display()
-            )));
+        let ignored = |what: &str, place: &str| {
+            refused(format!(
+                "{what} in {place}, where a network is ignored: set the option `EvalFile`"
+            ))
+        };
+        for arg in &engine.args {
+            if arg.starts_with("--eval-file") || network_path(arg).is_some() {
+                return Err(ignored(arg, "its args"));
+            }
         }
         let mut networks = Vec::new();
-        let options = engine.options.iter();
-        for path in options.filter_map(|(_, value)| network_path(value)) {
+        for (name, value) in &engine.options {
+            let given = value.trim();
+            if name == "EvalFile"
+                && !matches!(given, "" | "<empty>")
+                && Path::new(given).is_relative()
+            {
+                return Err(refused(format!("EvalFile {given} is not an absolute path")));
+            }
+            let Some(path) = network_path(value) else {
+                continue;
+            };
+            if name != "EvalFile" {
+                return Err(ignored(given, &format!("its option `{name}`")));
+            }
             let file = fs::read(path).map_err(|e| refused(format!("{}: {e}", path.display())))?;
             networks.push(sha256::hex(&sha256::digest(&file)));
         }
@@ -124,8 +141,14 @@ impl std::fmt::Display for Seat<'_> {
 
 /// `value`, an argument or an option's, as a path if a network is there, not a
 /// file in another format. Trimmed, as the engine trims an option's value.
+///
+/// ⚠️ What is not a regular file is never opened: opening a FIFO waits for a
+/// writer.
 pub(crate) fn network_path(value: &str) -> Option<&Path> {
     let path = Path::new(value.trim());
+    if !path.is_file() {
+        return None;
+    }
     let mut start = [0; MAGIC.len()];
     let read = fs::File::open(path).and_then(|mut file| file.read_exact(&mut start));
     (read.is_ok() && start == MAGIC).then_some(path)
@@ -137,24 +160,64 @@ mod tests {
 
     use super::*;
 
-    /// Catches an engine given its network as an argument, which it plays a
-    /// whole match without.
+    /// Catches an engine given its network where it does not read one, which
+    /// it plays a whole match without: in an argument, in another option than
+    /// `EvalFile`, or at a path it may look for elsewhere. No network at all,
+    /// in either spelling, is not refused.
     ///
-    /// Sabotage: taking such an argument as any other turned this red.
+    /// Sabotage: taking a network in an argument turned this red; so did taking
+    /// an `--eval-file` argument, a network in another option or a relative
+    /// path, and refusing either spelling of none.
     #[test]
-    fn a_network_among_the_arguments_is_refused() {
+    fn a_network_the_engine_would_play_without_is_refused() {
         let path = std::env::temp_dir().join(format!("xtask-seat-{}.nnue", std::process::id()));
         fs::write(&path, MAGIC).expect("writable");
-        let engine = EngineConfig {
-            id: "x".to_owned(),
-            name: "x".to_owned(),
-            path: PathBuf::from("/bin/x"),
-            args: vec!["--eval-file".to_owned(), path.display().to_string()],
-            options: Vec::new(),
+        let network = path.display().to_string();
+        let seat = |arg: &str, (option, value): (&str, &str)| {
+            let engine = EngineConfig {
+                id: "x".to_owned(),
+                name: "x".to_owned(),
+                path: PathBuf::from("/bin/x"),
+                args: vec![arg.to_owned()],
+                options: vec![(option.to_owned(), value.to_owned())],
+            };
+            Seat::new("candidate", &engine).map(|seat| seat.networks.len())
         };
-        let seat = Seat::new("candidate", &engine);
+        let refused = [
+            (seat(&network, ("USI_Hash", "1")), "in its args"),
+            (seat("--eval-file=gone", ("USI_Hash", "1")), "in its args"),
+            (seat("-v", ("USI_Hash", &network)), "option `USI_Hash`"),
+            (
+                seat("-v", ("EvalFile", "gone.nnue")),
+                "not an absolute path",
+            ),
+        ];
+        let taken = [(network.as_str(), 1), ("<empty>", 0), ("", 0)]
+            .map(|(value, networks)| (seat("-v", ("EvalFile", value)), networks));
         fs::remove_file(&path).expect("written above");
-        assert!(seat.is_err_and(|e| e.contains("set the option `EvalFile`")));
+        for (seat, why) in refused {
+            assert!(seat.as_ref().is_err_and(|e| e.contains(why)), "{seat:?}");
+        }
+        for (seat, networks) in taken {
+            assert_eq!(seat, Ok(networks));
+        }
+    }
+
+    /// Catches a pipe opened to look for a network, which waits for as long as
+    /// no one writes to it. This one holds a network's first bytes, so that
+    /// opening it shows.
+    ///
+    /// Sabotage: opening whatever is there turned this red.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_not_opened() {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd as _;
+
+        let (reader, mut writer) = std::io::pipe().expect("a pipe");
+        writer.write_all(&MAGIC).expect("open");
+        let path = format!("/dev/fd/{}", reader.as_raw_fd());
+        assert_eq!(network_path(&path), None);
     }
 
     /// Catches the engine's format opening otherwise than here, after which no
