@@ -366,9 +366,9 @@ mod tests {
         for (from, to) in [
             ("seed 0x", "seed 0X"),
             ("label-depth 6", "label-depth 06"),
-            ("label-nodes 100000", "label-nodes 0100000"),
-            ("label-nodes 100000", "label-nodes None"),
-            ("label-nodes 100000\n", ""),
+            ("label-nodes 20000", "label-nodes 020000"),
+            ("label-nodes 20000", "label-nodes None"),
+            ("label-nodes 20000\n", ""),
             ("records 17\n", "records 17"),
             ("records 17\n", "records 18\n"),
             ("hash-mb 16\n", "hash-mb  16\n"),

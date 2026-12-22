@@ -71,7 +71,7 @@ impl GenConfig {
         Self {
             name: "gen0".to_owned(),
             label_depth: 6,
-            label_nodes: Some(100_000),
+            label_nodes: Some(20_000),
             hash_mb: 16,
             max_plies: 512,
             random_plies: 8..=16,
