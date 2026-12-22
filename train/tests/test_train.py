@@ -2,6 +2,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,14 +17,15 @@ from rinsai_train.data import Filter, Shards
 from rinsai_train.features import halfkp
 from rinsai_train.model import SUM_MAX, SUM_SCALE, WEIGHT_MAX, WEIGHT_MIN, Model, quantize
 from rinsai_train.network import forward
-from rinsai_train.records import MATE, read_shard
-from rinsai_train.train import LR_MAX, OUTPUTS, Config, agreement, main, target, train
-from tests.support import ROOT, cargo_run, evaluate, spread_model
+from rinsai_train.records import MATE, decode, read_shard
+from rinsai_train.train import LR_MAX, OUTPUTS, Config, agreement, main, source_rev, target, train
+from tests.support import ROOT, cargo_run, evaluate, spread_model, write_dataset
 
 SCALE = 600
 SHAPE = (16, 8, 8)
 SCORE = 300
 EPOCHS = 10
+REV = "0123456789abcdef0123456789abcdef01234567"
 EVERY = Filter(in_check=False, capture=False, max_score=MATE)
 
 
@@ -33,28 +35,28 @@ def run(*args) -> subprocess.CompletedProcess:
     return subprocess.run(command, cwd=ROOT / "train", capture_output=True, text=True, check=False)
 
 
-def arguments(shard: Path, out: Path) -> list[str]:
-    """A small run on `shard` into `out`, positions in check and captures
-    kept and the score the whole target."""
+def arguments(manifest: Path, out: Path) -> list[str]:
+    """A small run on the shards `manifest` lists into `out`, positions in
+    check and captures kept and the score the whole target."""
     l1, l2, l3 = SHAPE
     return [
-        *("--shards", str(shard), "--out", str(out)),
+        *("--manifests", str(manifest), "--held-out", "0", "--out", str(out)),
         *("--l1", str(l1), "--l2", str(l2), "--l3", str(l3)),
         *("--batch", "64", "--epochs", str(EPOCHS), "--lr", "1e-2", "--seed", "1"),
         *("--scale", str(SCALE), "--lambda", "1", "--keep-in-check", "--keep-captures"),
+        *("--rev", REV),
     ]
 
 
 @pytest.fixture(scope="module")
 def constant(small_shard: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The command line's output directory after a run on the small shard with
-    every score rewritten to `SCORE`; the shard is `shard.bin` beside it."""
+    every score rewritten to `SCORE`; the dataset is beside it, its manifest
+    `manifest.txt`."""
     raw = read_shard(small_shard).copy()
     raw[:, 0:2] = np.array([SCORE], dtype="<i2").view(np.uint8)
     base = tmp_path_factory.mktemp("constant")
-    shard = base / "shard.bin"
-    shard.write_bytes(raw.tobytes())
-    done = run(*arguments(shard, base / "run"))
+    done = run(*arguments(write_dataset(base, [raw]), base / "run"))
     assert done.returncode == 0, done.stderr
     return base / "run"
 
@@ -156,7 +158,7 @@ def test_training_keeps_every_hidden_and_output_weight_inside_int8(small_shard):
     quantize(model, SCALE)
 
 
-def test_a_run_at_the_largest_learning_rate_writes_every_output(small_shard, tmp_path):
+def test_a_run_at_the_largest_learning_rate_writes_every_output(small_manifest, tmp_path):
     """Catches a run the command line takes failing after it has begun to
     write: at the largest learning rate it takes, a run writes all three
     outputs.
@@ -169,7 +171,7 @@ def test_a_run_at_the_largest_learning_rate_writes_every_output(small_shard, tmp
     the biases to `SUM_MAX` alone, doubling `LR_MAX`, and refusing `LR_MAX`
     itself."""
     out = tmp_path / "run"
-    args = arguments(small_shard, out)
+    args = arguments(small_manifest, out)
     args[args.index("--lr") + 1] = repr(LR_MAX)
     args[args.index("--epochs") + 1] = "2"
     main(args)
@@ -182,6 +184,51 @@ def test_a_run_at_the_largest_learning_rate_writes_every_output(small_shard, tmp
         for layer in (model.h1, model.h2, model.out)
     ]
     assert any(near)
+
+
+def test_shards_held_out_are_measured_and_not_trained_on(small_shard, tmp_path):
+    """Catches a held-out shard reaching the training, or an epoch's loss on
+    it measured on other records or on another epoch's model: a run holding
+    out the first of its shards makes the network a run without that shard
+    makes, and its last epoch logs the mean loss on that shard of the model in
+    `model.pt`.
+
+    ⚠️ One shard's loss is told from the other's only where they differ, so
+    they are asserted to.
+
+    Sabotage: training on every shard turned this red; so did holding out the
+    last shard, measuring the loss on the shards trained on, before the epoch
+    or as the mean of the batches' means, and training on it."""
+    raw = read_shard(small_shard)
+    parts = np.array_split(raw, [len(raw) // 3])
+    both, second = tmp_path / "both", tmp_path / "second"
+    networks, logs = [], []
+    for directory, shards, extra in ((both, parts, ["--held-out", "1"]), (second, parts[1:], [])):
+        directory.mkdir()
+        args = arguments(write_dataset(directory, shards), directory / "run") + extra
+        args += ["--max-score", str(MATE)]
+        args[args.index("--epochs") + 1] = "2"
+        main(args)
+        networks.append((directory / "run" / "network.nnue").read_bytes())
+        logs.append([json.loads(x) for x in (directory / "run" / "log.jsonl").open()])
+    assert networks[0] == networks[1]
+    held, alone = logs
+    assert [e["loss"] for e in held[1:-1]] == [e["loss"] for e in alone[1:-1]]
+    assert held[0]["records"] == len(parts[1])
+    assert held[0]["held_out"] == {"shards": 1, "records": len(parts[0])}
+
+    model = Model(*SHAPE)
+    model.load_state_dict(torch.load(both / "run" / "model.pt"))
+    losses = []
+    for part in parts:
+        records = decode(part)
+        views = [torch.from_numpy(halfkp(records, view)) for view in (0, 1)]
+        with torch.no_grad():
+            logit = model(*views, torch.from_numpy(records.side_to_move)).double()
+        wanted = torch.sigmoid(torch.from_numpy(records.score).double() / SCALE)
+        losses.append(functional.binary_cross_entropy_with_logits(logit, wanted).item())
+    assert losses[0] != pytest.approx(losses[1], rel=1e-3)
+    assert held[-2]["held_out_loss"] == pytest.approx(losses[0], rel=1e-6)
 
 
 def test_agreement_is_the_networks_distance_from_the_model_on_the_first_reads(
@@ -251,7 +298,8 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
     red; so did writing the file a byte short, quantizing at twice the scale,
     reading the agreement's model at one more centipawn a unit, taking
     `--keep-in-check` or `--keep-captures` the wrong way round, logging the
-    shards by name alone, leaving the filter out of the log, and a
+    manifests by path alone or by a path cut to its name, leaving the commit,
+    torch's or numpy's version or the filter out of the log, and a
     `--max-score` default a unit past the evaluations."""
     lines = [json.loads(line) for line in (constant / "log.jsonl").read_text().splitlines()]
     first, last = lines[0], lines[-1]
@@ -268,10 +316,16 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
         "lam": 1.0,
         "device": "cpu",
     }
-    assert first["shards"] == [str(constant.parent / "shard.bin")]
+    manifest = constant.parent / "manifest.txt"
+    assert first["manifests"] == [
+        {"path": str(manifest), "sha256": hashlib.sha256(manifest.read_bytes()).hexdigest()}
+    ]
+    assert first["rev"] == REV
+    assert (first["torch"], first["numpy"]) == (torch.__version__, np.__version__)
     assert first["filter"] == {"in_check": False, "capture": False, "max_score": 29_999}
     assert small_records.in_check.any() and small_records.capture.any()
     assert first["records"] == len(small_records)
+    assert first["held_out"] == {"shards": 0, "records": 0}
     assert [line["epoch"] for line in lines[1:-1]] == list(range(EPOCHS))
     written = (constant / "network.nnue").read_bytes()
     assert last["sha256"] == hashlib.sha256(written).hexdigest()
@@ -291,15 +345,99 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
     )
 
 
+def test_the_trainers_rev_is_the_newest_commit_that_touched_its_sources(tmp_path, monkeypatch):
+    """Catches a run recorded under a commit that does not hold what ran: the
+    commit given is the newest that touched the directory, whatever has changed
+    beside it, and there is none while a file in there is modified, staged or
+    new, where git keeps no file of it, or outside a repository. A `.DS_Store`
+    is no such file, and a repository the environment names is not the one
+    asked about.
+
+    Sabotage: giving the commit checked out turned this red; so did passing
+    over any change, a new file or a staged one, refusing for a change beside
+    the directory or for the `.DS_Store`, passing over git's failure or its
+    naming no commit, and leaving git the environment's `GIT_DIR`."""
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*args: str) -> str:
+        who = ("-c", "user.name=t", "-c", "user.email=t")
+        command = ["git", "-C", str(tmp_path), *who, *args]
+        done = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    sources, ignored = tmp_path / "sources", tmp_path / "ignored"
+    for directory in (sources, ignored):
+        directory.mkdir()
+        (directory / "a.py").write_text("1\n")
+    with pytest.raises(ValueError, match="not a git repository"):
+        source_rev(sources)
+    git("init", "-q")
+    (tmp_path / ".gitignore").write_text("ignored\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "one")
+    rev = git("rev-parse", "HEAD")
+    (tmp_path / "beside.py").write_text("1\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "two")
+    (tmp_path / "beside.py").write_text("2\n")
+    (sources / ".DS_Store").touch()
+    assert rev != git("rev-parse", "HEAD")
+    assert source_rev(sources) == rev
+    with pytest.raises(ValueError, match="no commit holds its sources"):
+        source_rev(ignored)
+    (sources / "a.py").write_text("2\n")
+    for _ in ("modified", "staged"):
+        with pytest.raises(ValueError, match="uncommitted changes"):
+            source_rev(sources)
+        git("add", ".")
+    git("reset", "-q", "--hard")
+    assert source_rev(sources) == rev
+    (sources / "b.py").write_text("1\n")
+    with pytest.raises(ValueError, match="uncommitted changes"):
+        source_rev(sources)
+
+
+def test_a_run_that_is_given_no_rev_asks_git_for_its_trainers(
+    small_manifest, tmp_path, monkeypatch, capsys
+):
+    """Catches a run logging no commit, or one of another directory's, and one
+    going on where there is none to log.
+
+    Sabotage: going on without one turned this red; so did asking about the
+    working directory, and leaving the commit out of the log."""
+    args = arguments(small_manifest, tmp_path / "run")
+    at = args.index("--rev")
+    del args[at : at + 2]
+    args[args.index("--epochs") + 1] = "1"
+
+    def none(directory: Path) -> str:
+        raise ValueError("no such commit")
+
+    monkeypatch.setattr(trainer, "source_rev", none)
+    with pytest.raises(SystemExit) as refused:
+        main(args)
+    assert refused.value.code == 2
+    assert "no such commit; commit and push, or pass --rev" in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
+
+    package = Path(trainer.__file__).parent
+    monkeypatch.setattr(trainer, "source_rev", {package: REV}.__getitem__)
+    main(args)
+    with open(tmp_path / "run" / "log.jsonl") as log:
+        assert json.loads(log.readline())["rev"] == REV
+
+
 @pytest.mark.parametrize("device", ["cuda", "mps"])
-def test_model_pt_holds_its_state_on_the_cpu_whatever_trained_it(small_shard, tmp_path, device):
+def test_model_pt_holds_its_state_on_the_cpu_whatever_trained_it(small_manifest, tmp_path, device):
     """Catches `model.pt` keeping the device that trained it, which a bare
     `torch.load` fails on where that device is missing: after a run on the
     device, every tensor `model.pt` holds loads on the CPU. Runs only where
     the device is."""
     if not {"cuda": torch.cuda.is_available, "mps": torch.backends.mps.is_available}[device]():
         pytest.skip(f"no {device} here")
-    args = arguments(small_shard, tmp_path / "run") + ["--device", device]
+    args = arguments(small_manifest, tmp_path / "run") + ["--device", device]
     args[args.index("--epochs") + 1] = "1"
     main(args)
     state = torch.load(tmp_path / "run" / "model.pt")
@@ -323,14 +461,14 @@ def test_the_command_line_refuses_to_overwrite_a_run(constant, tmp_path, capsys)
 
     Sabotage: dropping the check turned this red."""
     before = {name: (constant / name).read_bytes() for name in OUTPUTS}
-    done = run(*arguments(constant.parent / "shard.bin", constant))
+    done = run(*arguments(constant.parent / "manifest.txt", constant))
     assert done.returncode == 2 and "already holds" in done.stderr
     assert {name: (constant / name).read_bytes() for name in OUTPUTS} == before
     alone = tmp_path / "alone"
     alone.mkdir()
     (alone / "network.nnue").write_bytes(before["network.nnue"])
     with pytest.raises(SystemExit) as refused:
-        main(arguments(constant.parent / "shard.bin", alone))
+        main(arguments(constant.parent / "manifest.txt", alone))
     assert refused.value.code == 2
     assert f"{alone} already holds network.nnue" in capsys.readouterr().err
     assert [path.name for path in alone.iterdir()] == ["network.nnue"]
@@ -338,7 +476,7 @@ def test_the_command_line_refuses_to_overwrite_a_run(constant, tmp_path, capsys)
 
 
 def test_the_command_line_refuses_a_log_another_run_makes_meanwhile(
-    small_shard, tmp_path, monkeypatch, capsys
+    small_manifest, tmp_path, monkeypatch, capsys
 ):
     """Catches two runs into one directory both passing the overwrite check
     and writing over each other: a log another run makes while this one
@@ -353,13 +491,13 @@ def test_the_command_line_refuses_a_log_another_run_makes_meanwhile(
     out = tmp_path / "run"
 
     def meanwhile(paths, keep) -> Shards:
-        out.mkdir()
+        out.mkdir(exist_ok=True)
         (out / "log.jsonl").write_text("another run\n")
         return Shards(paths, keep)
 
     monkeypatch.setattr(trainer, "Shards", meanwhile)
     with pytest.raises(SystemExit) as refused:
-        main(arguments(small_shard, out))
+        main(arguments(small_manifest, out))
     assert refused.value.code == 2
     assert f"another run started into {out}" in capsys.readouterr().err
     assert [path.name for path in out.iterdir()] == ["log.jsonl"]
@@ -387,6 +525,9 @@ def test_the_command_line_refuses_a_log_another_run_makes_meanwhile(
         (("--seed", str(2**64)), f"--seed must be 0 to {2**64 - 1}"),
         (("--lambda", "1.5"), "--lambda must be 0 to 1"),
         (("--lambda", "-0.5"), "--lambda must be 0 to 1"),
+        (("--held-out", "1"), "--held-out must be 0 to 0, of 1 shards"),
+        (("--held-out", "-1"), "--held-out must be 0 to 0, of 1 shards"),
+        (("--rev", "main"), "--rev main is not a full lower-case commit hash"),
         (("--device", "cdua"), "--device cdua: "),
         (("--device", "cuda:99"), "--device cuda:99: "),
         (("--device", "meta"), "--device meta: "),
@@ -394,23 +535,23 @@ def test_the_command_line_refuses_a_log_another_run_makes_meanwhile(
     ],
 )
 def test_the_command_line_refuses_a_setting_it_cannot_run_with(
-    small_shard, tmp_path, capsys, change, reason
+    small_manifest, tmp_path, capsys, change, reason
 ):
     """Catches a setting the run cannot use going through to it: each is
     refused before the run starts, with its reason.
 
     Sabotage: checking `--l2` against the feature transformer's limit turned
     its case red; so did leaving `--l3` or `--batch` unchecked, taking an
-    `--lr` of 0, a `--seed` of -1 or a `--scale` of 0, dropping the upper
-    bound of `--seed`, `--scale` or λ, or λ's lower bound, and taking
-    `--scale` up to i32. Dropping `--lr`'s upper bound turned its infinity
-    case and the one past `LR_MAX` red; checking `--lr` as `<= 0`, those and
-    its NaN case; dropping the device probe, all four device cases;
-    probing without reading the tensor back, the meta case; catching
-    `RuntimeError` alone, the cuda:99 and hpu cases; leaving `AssertionError`
-    uncaught, the cuda:99 case; and leaving `ImportError` uncaught, the hpu
-    case."""
-    args = arguments(small_shard, tmp_path / "run")
+    `--lr` of 0, a `--seed` of -1 or a `--scale` of 0, dropping the upper bound
+    of `--seed`, `--scale` or λ, or λ's lower bound, taking `--scale` up to
+    i32, letting `--held-out` name every shard or fewer than none, and taking
+    any `--rev`. Dropping `--lr`'s upper bound turned its infinity case and the
+    one past `LR_MAX` red; checking `--lr` as `<= 0`, those and its NaN case;
+    dropping the device probe, all four device cases; probing without reading
+    the tensor back, the meta case; catching `RuntimeError` alone, the cuda:99
+    and hpu cases; leaving `AssertionError` uncaught, the cuda:99 case; and
+    leaving `ImportError` uncaught, the hpu case."""
+    args = arguments(small_manifest, tmp_path / "run")
     if change[0] in args:
         args[args.index(change[0]) + 1] = change[1]
     else:
@@ -422,14 +563,24 @@ def test_the_command_line_refuses_a_setting_it_cannot_run_with(
     assert not (tmp_path / "run").exists()
 
 
-def test_the_command_line_refuses_a_filter_that_keeps_nothing(small_shard, tmp_path):
-    """Catches a run on no records: one whose filter keeps nothing is refused
-    before it trains.
+def test_the_command_line_refuses_a_filter_that_keeps_nothing(
+    small_manifest, small_shard, tmp_path
+):
+    """Catches a run on no records, or one that measures no held-out loss
+    though asked to: one whose filter keeps nothing to train on, or nothing of
+    what it holds out, is refused before it trains.
 
-    Sabotage: training on no records turned this red; so did ignoring
-    `--max-score`, and making the output directory before reading the
-    shards."""
-    args = arguments(small_shard, tmp_path / "run") + ["--max-score", "-1"]
-    with pytest.raises(SystemExit, match="the filter keeps no record"):
-        main(args)
-    assert not (tmp_path / "run").exists()
+    Sabotage: training on no records turned this red; so did holding none out
+    though asked to, ignoring `--max-score`, and making the output directory
+    before reading the shards."""
+    far, near = read_shard(small_shard).copy(), read_shard(small_shard).copy()
+    far[:, 0:2] = np.array([SCORE], dtype="<i2").view(np.uint8)
+    near[:, 0:2] = 0
+    uneven = write_dataset(tmp_path, [far, near])
+    for manifest, extra in (
+        (small_manifest, ["--max-score", "-1"]),
+        (uneven, ["--max-score", "0", "--held-out", "1"]),
+    ):
+        with pytest.raises(SystemExit, match="the filter keeps no record"):
+            main(arguments(manifest, tmp_path / "run") + extra)
+        assert not (tmp_path / "run").exists()
