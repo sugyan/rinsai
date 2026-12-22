@@ -8,8 +8,10 @@ use std::ops::{Range, RangeInclusive};
 pub struct GenConfig {
     /// The constructor's name, written into the manifest. One token.
     pub name: String,
-    /// The depth of every labelling search.
+    /// The deepest iteration of every labelling search.
     pub label_depth: u32,
+    /// The node budget of every labelling search, if it has one.
+    pub label_nodes: Option<u64>,
     /// The transposition table, in MiB.
     pub hash_mb: usize,
     /// A game reaching this many plies from the initial position is a draw.
@@ -68,7 +70,8 @@ impl GenConfig {
     pub fn gen0() -> Self {
         Self {
             name: "gen0".to_owned(),
-            label_depth: 8,
+            label_depth: 6,
+            label_nodes: Some(20_000),
             hash_mb: 16,
             max_plies: 512,
             random_plies: 8..=16,

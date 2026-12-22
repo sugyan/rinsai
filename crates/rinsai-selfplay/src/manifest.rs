@@ -153,6 +153,10 @@ fn header(config: &GenConfig, rev: &str) -> String {
         format!("rev {rev}"),
         format!("seed {:#018x}", c.seed),
         format!("label-depth {}", c.label_depth),
+        match c.label_nodes {
+            Some(n) => format!("label-nodes {n}"),
+            None => "label-nodes none".to_owned(),
+        },
         format!("hash-mb {}", c.hash_mb),
         format!("max-plies {}", c.max_plies),
         format!(
@@ -240,6 +244,10 @@ impl Manifest {
             .and_then(|hex| u64::from_str_radix(hex, 16).ok())
             .ok_or_else(|| format!("seed {seed:?}"))?;
         let label_depth = number(&one(next("label-depth")?, "label-depth")?)?;
+        let label_nodes = match one(next("label-nodes")?, "label-nodes")?.as_str() {
+            "none" => None,
+            n => Some(number(n)?),
+        };
         let hash_mb = number(&one(next("hash-mb")?, "hash-mb")?)?;
         let max_plies = number(&one(next("max-plies")?, "max-plies")?)?;
         let plies = next("random-plies")?;
@@ -253,6 +261,7 @@ impl Manifest {
         let config = GenConfig {
             name,
             label_depth: small(label_depth)?,
+            label_nodes,
             hash_mb: usize::try_from(hash_mb).map_err(|e| e.to_string())?,
             max_plies: usize::try_from(max_plies).map_err(|e| e.to_string())?,
             random_plies: small(low)?..=small(high)?,
@@ -341,6 +350,12 @@ mod tests {
         assert!(text.ends_with("records 17\n"), "{text}");
         assert_eq!(Manifest::parse(&text), Ok(manifest.clone()));
         assert_eq!(manifest.file_name(), "manifest-000003-000005.txt");
+
+        let mut unbudgeted = sample();
+        unbudgeted.config.label_nodes = None;
+        let text = unbudgeted.render();
+        assert!(text.contains("\nlabel-nodes none\n"), "{text}");
+        assert_eq!(Manifest::parse(&text), Ok(unbudgeted));
     }
 
     /// Each edit is one a hand or another writer could make, and each is
@@ -350,7 +365,10 @@ mod tests {
         let text = sample().render();
         for (from, to) in [
             ("seed 0x", "seed 0X"),
-            ("label-depth 8", "label-depth 08"),
+            ("label-depth 6", "label-depth 06"),
+            ("label-nodes 20000", "label-nodes 020000"),
+            ("label-nodes 20000", "label-nodes None"),
+            ("label-nodes 20000\n", ""),
             ("records 17\n", "records 17"),
             ("records 17\n", "records 18\n"),
             ("hash-mb 16\n", "hash-mb  16\n"),
@@ -382,9 +400,9 @@ mod tests {
         let text = sample().render();
         let two_61 = 1u64 << 61;
         for (from, to) in [
-            ("label-depth 8", "label-depth 0".to_owned()),
+            ("label-depth 6", "label-depth 0".to_owned()),
             (
-                "label-depth 8",
+                "label-depth 6",
                 format!("label-depth {}", rinsai_search::MAX_DEPTH + 1),
             ),
             ("random-plies 8 16", "random-plies 16 8".to_owned()),

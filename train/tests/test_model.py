@@ -6,7 +6,14 @@ import pytest
 import torch
 
 from rinsai_train.features import MAX_ACTIVE, halfkp
-from rinsai_train.model import ACCUMULATOR_MAX, SUM_SCALE, WEIGHT_SCALE, Model, quantize
+from rinsai_train.model import (
+    ACCUMULATOR_MAX,
+    SUM_SCALE,
+    WEIGHT_MIN,
+    WEIGHT_SCALE,
+    Model,
+    quantize,
+)
 from rinsai_train.network import ACTIVATION_MAX, I16_MAX, I32_MAX, forward
 from rinsai_train.records import Records
 from tests.support import evaluate, spread_model
@@ -39,8 +46,9 @@ def test_each_layer_of_a_quantized_model_is_the_models(small_records, shape):
 
     ⚠️ A clipped activation hides an error in it and a layer never clipped
     hides a clip left out, so each layer's activations are asserted to reach
-    both ends of the clip and mostly to lie inside it, and the outputs to
-    differ.
+    both ends of the clip and mostly to lie inside it, the outputs to differ
+    and to leave 0..1 on both sides. The halves' order shows only on one
+    side's moves, so the shard is asserted to hold both sides'.
 
     Sabotage: storing the second hidden layer's weights transposed turned both
     shapes red; so did reversing the first's columns, swapping the two hidden
@@ -50,6 +58,7 @@ def test_each_layer_of_a_quantized_model_is_the_models(small_records, shape):
     feature transformer's inputs."""
     model = spread_model(1, *shape)
     black, white, side = tensors(small_records)
+    assert set(np.unique(side.numpy())) == {0, 1}
     ints = forward(quantize(model, SCALE), black.numpy(), white.numpy(), side.numpy())
     with torch.no_grad():
         layers = model.layers(black, white, side)
@@ -63,6 +72,7 @@ def test_each_layer_of_a_quantized_model_is_the_models(small_records, shape):
         inside = ((reached > 0) & (reached < ACTIVATION_MAX)).mean()
         assert inside > 0.5, f"{name}: {inside:.2f} inside the clip"
     logit = layers.logit.numpy()
+    assert (logit < 0).any() and (logit > 1).any()
     np.testing.assert_allclose(logit * SUM_SCALE, ints.raw, rtol=0, atol=1e-6)
     assert (np.abs(logit * SCALE - ints.centipawns) < 1).all()
     assert np.std(ints.centipawns) > 100, "the outputs barely differ"
@@ -76,11 +86,14 @@ def test_the_engine_evaluates_a_quantized_model_as_the_model_does(
     reaches exactly, the engine evaluates every position of the small shard
     as the model does, to within the centipawn it rounds to.
 
-    ⚠️ Outputs alike would hide a misreading, so they are asserted to differ.
+    ⚠️ Outputs alike would hide a misreading, so they are asserted to differ;
+    and the halves' order shows only on one side's moves, so the shard is
+    asserted to hold both sides'.
 
     Sabotage: ordering the halves by colour turned this red; so did storing
     the first hidden layer's bias at 8000 a unit, writing the scale over
     `ACTIVATION_MAX`, and leaving the second hidden layer unclipped."""
+    assert set(np.unique(small_records.side_to_move)) == {0, 1}
     model = spread_model(2, 256, 32, 32)
     path = tmp_path / "quantized.nnue"
     path.write_bytes(quantize(model, SCALE).to_bytes())
@@ -226,6 +239,41 @@ def test_clip_keeps_the_feature_transformer_inside_the_loaders_bound():
     assert (rounded_up[:3] > I16_MAX - 1).all()
     assert model.ft_bias[3] == 1.0 and model.ft.weight[3, 3] == 3.0
     quantize(model, SCALE).to_bytes()
+
+
+def test_clip_keeps_each_hidden_and_output_layer_inside_the_loaders_sum_bound():
+    """Catches `clip_` leaving a hidden or output bias past its layer's sum
+    bound, which `quantize` or `to_bytes` refuses: biases of either sign past
+    it end where |bias| + `ACTIVATION_MAX` × Σ|weight| stays within `I32_MAX`
+    with every weight at the widest `int8` holds, and within a unit of it,
+    and `to_bytes` takes the network; a bias inside the bound is left as it
+    was.
+
+    Sabotage: dropping the bias clamp turned this red; so did leaving any one
+    of the three layers out of `clip_`, leaving the weights out of what the
+    bias may take or counting them twice, and `SUM_MAX` a unit short or a
+    unit past."""
+    model = Model(2, 3, 2)
+    with torch.no_grad():
+        for layer in (model.h1, model.h2, model.out):
+            layer.weight.fill_(2 * WEIGHT_MIN)
+        model.h1.bias.copy_(torch.tensor([1e6, -1e6, 0.5]))
+        model.h2.bias.copy_(torch.tensor([-1e30, 1e30]))
+        model.out.bias.fill_(3e5)
+    model.clip_()
+    network = quantize(model, SCALE)
+    network.to_bytes()
+    for bias, weights in [
+        (network.h1_bias[:2], network.h1_weights[:2]),
+        (network.h2_bias, network.h2_weights),
+        (np.array([network.out_bias]), network.out_weights[None, :]),
+    ]:
+        assert (weights == np.iinfo(np.int8).min).all()
+        reach = np.abs(bias.astype(np.int64)) + ACTIVATION_MAX * np.abs(
+            weights.astype(np.int64)
+        ).sum(axis=1)
+        assert (reach <= I32_MAX).all() and (reach > I32_MAX - SUM_SCALE).all()
+    assert model.h1.bias[2] == 0.5
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])

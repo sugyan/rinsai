@@ -1,5 +1,5 @@
 //! One self-play game: a random opening, then a player answering both sides
-//! until a rule ends the game, with every searched position recorded.
+//! until a rule ends the game, with every position it labelled recorded.
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -16,8 +16,9 @@ use crate::rng::Stream;
 /// What a player answers a position with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
-    /// A move, with the score of the search that chose it.
-    Play { mv: Move, score: Score },
+    /// A move, with the label of the position it was played from: `None`
+    /// leaves the position unrecorded.
+    Play { mv: Move, score: Option<Score> },
     /// 入玉宣言.
     Declare,
     /// No legal move.
@@ -32,11 +33,13 @@ pub(crate) trait Player {
     fn answer(&mut self, game: &rinsai_search::Game) -> Result<Answer, String>;
 }
 
-/// One searcher playing both sides at a fixed depth.
+/// One searcher playing both sides to a fixed depth, within a node budget if
+/// it has one.
 #[derive(Debug)]
 pub(crate) struct EnginePlayer {
     searcher: NegamaxSearcher,
     depth: u32,
+    budget: Option<u64>,
     nodes: u64,
 }
 
@@ -44,7 +47,7 @@ impl EnginePlayer {
     /// Refused unless the table is `hash_mb` MiB, at least one: the searcher
     /// silently takes another size, whose labels can differ from the
     /// dataset's.
-    pub(crate) fn new(depth: u32, hash_mb: usize) -> Result<Self, String> {
+    pub(crate) fn new(depth: u32, budget: Option<u64>, hash_mb: usize) -> Result<Self, String> {
         let searcher = NegamaxSearcher::with_hash_mb(hash_mb);
         let got = searcher.hash_mb();
         if hash_mb == 0 || got != hash_mb {
@@ -55,6 +58,7 @@ impl EnginePlayer {
         Ok(Self {
             searcher,
             depth,
+            budget,
             nodes: 0,
         })
     }
@@ -71,14 +75,18 @@ impl Player for EnginePlayer {
         self.searcher.new_game();
     }
 
-    /// ⚠️ A depth-only limit: no node cap and no clock, so every iteration
-    /// finishes and [`NegamaxSearcher::completed_score`] is the label.
+    /// Plays and labels the deepest iteration that searched every root move,
+    /// [`NegamaxSearcher::completed`]: ⚠️ never one the budget stopped, whose
+    /// move and score cover only some root moves. A position whose depth 1
+    /// the budget stopped gets the search's answer and no label; a search that
+    /// finished no iteration otherwise is an error.
     fn answer(&mut self, game: &rinsai_search::Game) -> Result<Answer, String> {
         let job = SearchJob {
             id: 0,
             game: game.clone(),
             limits: Limits {
                 depth: Some(self.depth),
+                nodes: self.budget,
                 ..Limits::default()
             },
             signals: Arc::new(SearchSignals::new()),
@@ -86,12 +94,22 @@ impl Player for EnginePlayer {
         let best = self.searcher.search(&job, &SilentSink);
         self.nodes += self.searcher.nodes();
         Ok(match best {
-            BestMove::Play { mv, .. } => Answer::Play {
-                mv,
-                score: self
-                    .searcher
-                    .completed_score()
-                    .ok_or("a depth-limited search finished no iteration")?,
+            BestMove::Play { mv, .. } => match self.searcher.completed() {
+                Some((mv, score)) => Answer::Play {
+                    mv,
+                    score: Some(score),
+                },
+                None if self
+                    .budget
+                    .is_some_and(|budget| self.searcher.nodes() >= budget) =>
+                {
+                    Answer::Play { mv, score: None }
+                }
+                None => {
+                    return Err(
+                        "a search finished no iteration, and no budget stopped it".to_owned()
+                    );
+                }
             },
             BestMove::Win => Answer::Declare,
             BestMove::Resign => Answer::NoMove,
@@ -182,7 +200,7 @@ pub(crate) fn random_opening(
 }
 
 /// Plays `board` out with `player` answering both sides, then encodes every
-/// position it answered with a move.
+/// position it answered with a labelled move.
 ///
 /// A game reaching `max_plies` from the initial position is a draw.
 pub(crate) fn play_from(
@@ -204,7 +222,9 @@ pub(crate) fn play_from(
         trace.sfen = board.referee.position().to_sfen_owned();
         match player.answer(&board.search)? {
             Answer::Play { mv, score } => {
-                labels.push((board.referee.ply(), score));
+                if let Some(score) = score {
+                    labels.push((board.referee.ply(), score));
+                }
                 board.play(mv)?;
             }
             Answer::Declare => {
@@ -282,10 +302,12 @@ mod tests {
         }
     }
 
-    /// Answers from a script of USI tokens, each scored by its index.
+    /// Answers from a script of USI tokens, each scored by its index unless
+    /// the index is in `unlabelled`.
     struct Scripted {
         tokens: Vec<&'static str>,
         asked: usize,
+        unlabelled: Vec<usize>,
     }
 
     impl Scripted {
@@ -293,6 +315,7 @@ mod tests {
             Self {
                 tokens: tokens.to_vec(),
                 asked: 0,
+                unlabelled: Vec::new(),
             }
         }
     }
@@ -302,7 +325,8 @@ mod tests {
 
         fn answer(&mut self, game: &rinsai_search::Game) -> Result<Answer, String> {
             let token = self.tokens.get(self.asked).ok_or("the script ran out")?;
-            let score = Score::cp(i32::try_from(self.asked).expect("short"));
+            let score = (!self.unlabelled.contains(&self.asked))
+                .then(|| Score::cp(i32::try_from(self.asked).expect("short")));
             self.asked += 1;
             Ok(match *token {
                 "win" => Answer::Declare,
@@ -387,7 +411,7 @@ mod tests {
     fn a_mate_in_one_is_one_winning_record_in_the_mate_band() {
         let (outcome, records) = finished(play_from(
             board("4k4/9/4P4/9/9/9/9/9/4K4 b 2R2B4G4S4N4L17P 1"),
-            &mut EnginePlayer::new(3, 1).expect("a table"),
+            &mut EnginePlayer::new(3, None, 1).expect("a table"),
             512,
             &mut Trace::default(),
         ));
@@ -409,7 +433,7 @@ mod tests {
     fn a_declaration_ends_the_game_with_no_record() {
         let (outcome, records) = finished(play_from(
             board("GGRBKBRGG/PPPPPPPPP/9/9/9/9/9/9/4k4 b 4S4N4L9P 1"),
-            &mut EnginePlayer::new(3, 1).expect("a table"),
+            &mut EnginePlayer::new(3, None, 1).expect("a table"),
             512,
             &mut Trace::default(),
         ));
@@ -420,6 +444,108 @@ mod tests {
             }
         );
         assert!(records.is_empty());
+    }
+
+    /// Its depth 1 costs more than a poll interval past root move 0, so a
+    /// budget of one node stops it there.
+    const COSTLY: &str =
+        "+R5S1l/5K1+S1/3+P1pg2/pp3s1gp/2+R1p3s/k2G1PPp1/7PP/1+bg6/5+n2L w BNL7P2nl 1";
+
+    /// A budget that stops depth 1 still answers with a legal move, and with
+    /// no label; a position whose depth 1 the same budget did not stop is
+    /// labelled.
+    ///
+    /// Sabotage, each alone: refusing a missing label under a budget too, and
+    /// labelling it 0 cp, turned this red at the first answer; never labelling
+    /// under a budget, at the second.
+    #[test]
+    fn a_budget_that_stops_depth_one_leaves_the_position_unlabelled() {
+        let mut player = EnginePlayer::new(6, Some(1), 1).expect("a table");
+        let mut costly = board(COSTLY);
+        let answer = player.answer(&costly.search);
+        let Ok(Answer::Play { mv, score }) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(score, None, "the budget did not stop depth 1");
+        costly.play(mv).expect("a legal move");
+
+        let answer = player.answer(&Board::startpos().search);
+        assert!(
+            matches!(answer, Ok(Answer::Play { score: Some(_), .. })),
+            "{answer:?}"
+        );
+    }
+
+    /// A budget of 80 000 nodes stops an iteration here after it changed the
+    /// search's answer.
+    const CHANGED: &str = "l6nl/5+P1gk/2np1S3/p1p4Pp/3P2Sp1/1PPb2P1P/P5GS1/R8/LN4bKL w RGgsn5p 1";
+
+    /// Under a budget that stops an iteration after it changed the search's
+    /// answer, the move played is the one the label scores: the finished
+    /// iteration's.
+    ///
+    /// ⚠️ **The budget is load-bearing**: the first assertion is what keeps
+    /// the fixture able to tell the two moves apart.
+    ///
+    /// Sabotage: playing the search's answer with the finished iteration's
+    /// label turned this red.
+    #[test]
+    fn a_budget_plays_the_move_its_label_scores() {
+        let limits = Limits {
+            depth: Some(6),
+            nodes: Some(80_000),
+            ..Limits::default()
+        };
+        let job = SearchJob {
+            id: 0,
+            game: board(CHANGED).search,
+            limits,
+            signals: Arc::new(SearchSignals::new()),
+        };
+        let mut searcher = NegamaxSearcher::with_hash_mb(1);
+        let BestMove::Play { mv: answer, .. } = searcher.search(&job, &SilentSink) else {
+            panic!("the fixture has legal moves");
+        };
+        let (finished, score) = searcher.completed().expect("an iteration finished");
+        assert_ne!(
+            answer, finished,
+            "the budget left the answer alone, so this proves nothing"
+        );
+
+        let mut player = EnginePlayer::new(6, limits.nodes, 1).expect("a table");
+        assert_eq!(
+            player.answer(&board(CHANGED).search),
+            Ok(Answer::Play {
+                mv: finished,
+                score: Some(score)
+            })
+        );
+    }
+
+    /// An unlabelled answer is played and its position left out; the others
+    /// are recorded with their own moves.
+    ///
+    /// Sabotage, each alone: recording an unlabelled position under a made-up
+    /// label turned this red at the labels; playing only labelled answers, at
+    /// the referee's refusal of the next move.
+    #[test]
+    fn an_unlabelled_answer_is_played_and_not_recorded() {
+        let mut player = Scripted::new(&["7g7f", "3c3d", "2g2f", "8c8d", "2f2e", "8d8e"]);
+        player.unlabelled = vec![1, 4];
+        let (outcome, records) = finished(play_from(
+            Board::startpos(),
+            &mut player,
+            6,
+            &mut Trace::default(),
+        ));
+        assert_eq!(outcome, Outcome::MaxMoves);
+        let labels: Vec<Label> = records.iter().map(|r| r.label).collect();
+        assert_eq!(labels, [0, 2, 3, 5].map(Label::Cp));
+        let moves: Vec<String> = records
+            .iter()
+            .map(|r| shogi_core::ToUsi::to_usi_owned(&r.mv))
+            .collect();
+        assert_eq!(moves, ["7g7f", "2g2f", "8c8d", "8d8e"]);
     }
 
     /// Sabotage: deleting the `can_declare` check before `declare` turned this
@@ -491,7 +617,7 @@ mod tests {
     /// playing left behind labels differently, so the test below can fail.
     #[test]
     fn a_dirty_table_changes_a_label() {
-        let mut player = EnginePlayer::new(3, 1).expect("a table");
+        let mut player = EnginePlayer::new(3, None, 1).expect("a table");
         let fresh = game_one(&mut player);
         let mut stream = crate::rng::game_stream(SEED, 1);
         let board = random_opening(&mut stream, PLIES, &mut Trace::default())
@@ -520,7 +646,7 @@ mod tests {
     /// Sabotage: deleting `player.new_game()` from `play_game` turned this red.
     #[test]
     fn a_game_does_not_depend_on_the_one_before() {
-        let mut player = EnginePlayer::new(3, 1).expect("a table");
+        let mut player = EnginePlayer::new(3, None, 1).expect("a table");
         let fresh = game_one(&mut player);
         assert!(game_one(&mut player) == fresh, "the second playing differs");
     }

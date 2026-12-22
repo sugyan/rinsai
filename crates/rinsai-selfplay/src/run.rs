@@ -93,7 +93,7 @@ pub fn generate(
         .filter(|index| kept.binary_search_by_key(index, |k| k.index).is_err())
         .collect();
     let players = (0..options.concurrency.min(missing.len()))
-        .map(|_| EnginePlayer::new(config.label_depth, config.hash_mb))
+        .map(|_| EnginePlayer::new(config.label_depth, config.label_nodes, config.hash_mb))
         .collect::<Result<Vec<_>, _>>()
         .map_err(RunError::Failed)?;
     let run = RunFile::hold(
@@ -667,6 +667,7 @@ pub fn verify(
         }
         Some(_) => Some(EnginePlayer::new(
             first.config.label_depth,
+            first.config.label_nodes,
             first.config.hash_mb,
         )?),
     };
@@ -815,6 +816,7 @@ mod tests {
         GenConfig {
             name: "tiny".to_owned(),
             label_depth: 2,
+            label_nodes: None,
             hash_mb: 1,
             max_plies: 24,
             random_plies: 8..=16,
@@ -1300,6 +1302,36 @@ mod tests {
         }
     }
 
+    /// A run with a budget replays, and its manifest with the budget dropped
+    /// verifies without a replay and fails with one.
+    ///
+    /// Sabotage, each alone: generating without the config's budget, and
+    /// replaying without the manifest's, turned this red at the fresh run's
+    /// replay; `EnginePlayer` searching with no node limit, at the edited
+    /// manifest's.
+    #[test]
+    fn a_replay_searches_within_the_manifests_budget() {
+        let dir = Scratch::new("budget");
+        let config = GenConfig {
+            label_nodes: Some(1),
+            ..tiny()
+        };
+        run(&config, &options(&dir, 0..1, 1)).expect("generates");
+        verify(&dir.0, None, Some(REV)).expect("a fresh run replays");
+
+        let path = dir.0.join("manifest-000000-000001.txt");
+        let text = fs::read_to_string(&path).expect("written");
+        let edited = text.replacen("label-nodes 1\n", "label-nodes none\n", 1);
+        assert_ne!(edited, text, "the budget is not in the text");
+        fs::write(&path, edited).expect("writable");
+        assert!(verify(&dir.0, None, None).is_ok());
+        let replayed = verify(&dir.0, None, Some(REV));
+        assert!(
+            replayed.as_ref().is_err_and(|e| e.contains("replayed")),
+            "{replayed:?}"
+        );
+    }
+
     /// Each flag is recomputed: with the in-check or the capture flag
     /// flipped, the record is refused, naming that flag. The move captures,
     /// so the flipped capture flag reads `false`.
@@ -1480,6 +1512,41 @@ mod tests {
         assert_eq!(
             sha256::hex(&manifest.shards[0].sha256),
             "53fa7cdf519dd3a527c7f16aab0f607e836d6b35be1948d31513154c9e7aaff3"
+        );
+    }
+
+    /// The same pin under a node budget, which the unbudgeted shard never
+    /// reaches: where the budget stops each labelling search decides these
+    /// bytes too.
+    ///
+    /// ⚠️ Re-pin as `a_small_shard_has_its_pinned_checksum` says. The first
+    /// assertion is what keeps the fixture within the budget's reach.
+    ///
+    /// Sabotage, each alone: polling every 1000 nodes rather than 1024, and
+    /// playing the search's answer with the finished iteration's label,
+    /// turned this red.
+    #[test]
+    fn a_budgeted_shard_has_its_pinned_checksum() {
+        let shard = |label_nodes| {
+            let dir = Scratch::new("pinned-budget");
+            let config = GenConfig {
+                label_depth: 6,
+                label_nodes: Some(label_nodes),
+                max_plies: 40,
+                ..tiny()
+            };
+            let manifest = run(&config, &options(&dir, 0..1, 1)).expect("generates");
+            sha256::hex(&manifest.shards[0].sha256)
+        };
+        let budgeted = shard(10_000);
+        assert_ne!(
+            budgeted,
+            shard(20_000),
+            "a larger budget changes nothing, so this one is out of the shard's reach"
+        );
+        assert_eq!(
+            budgeted,
+            "90126cc1093e8e90ba70f82d23db345d6f9316a7a40e27895722b85a6e4f5711"
         );
     }
 }

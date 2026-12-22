@@ -14,10 +14,10 @@ from torch.nn import functional
 from rinsai_train import train as trainer
 from rinsai_train.data import Filter, Shards
 from rinsai_train.features import halfkp
-from rinsai_train.model import SUM_SCALE, WEIGHT_MAX, WEIGHT_MIN, Model, quantize
+from rinsai_train.model import SUM_MAX, SUM_SCALE, WEIGHT_MAX, WEIGHT_MIN, Model, quantize
 from rinsai_train.network import forward
 from rinsai_train.records import MATE, read_shard
-from rinsai_train.train import OUTPUTS, Config, agreement, main, target, train
+from rinsai_train.train import LR_MAX, OUTPUTS, Config, agreement, main, target, train
 from tests.support import ROOT, cargo_run, evaluate, spread_model
 
 SCALE = 600
@@ -108,13 +108,17 @@ def test_an_epochs_loss_is_the_models_on_every_record_read_as_it_is(small_shard,
 
     ⚠️ It can fail only on a model whose loss moves when a record is read
     otherwise, so swapping the views and reading the scores a record late
-    are asserted to move it.
+    are asserted to move it. A mean taken as if every batch were full shows
+    only beside a last batch that is not, and Black always to move only on
+    White's moves, so the shard is asserted to leave the last batch short
+    and to hold White's moves.
 
     Sabotage: swapping the views turned this red; so did giving the model
     Black to move always, swapping the score and the result, giving the
     score the whole target, and averaging the loss as if every batch were
     full."""
     config = Config(*SHAPE, batch=64, epochs=1, lr=0.0, seed=1, scale=SCALE, lam=0.5, device="cpu")
+    assert len(small_records) % config.batch != 0 and small_records.side_to_move.any()
     logged = []
     model = train(config, Shards([small_shard], EVERY), lambda e: logged.append(e["loss"]))
     views = [torch.from_numpy(halfkp(small_records, view)) for view in (0, 1)]
@@ -150,6 +154,34 @@ def test_training_keeps_every_hidden_and_output_weight_inside_int8(small_shard):
     for layer in (model.h1, model.h2, model.out):
         assert ((layer.weight == WEIGHT_MIN) | (layer.weight == WEIGHT_MAX)).any()
     quantize(model, SCALE)
+
+
+def test_a_run_at_the_largest_learning_rate_writes_every_output(small_shard, tmp_path):
+    """Catches a run the command line takes failing after it has begun to
+    write: at the largest learning rate it takes, a run writes all three
+    outputs.
+
+    ⚠️ A bias left unclamped shows only if training drives one past what the
+    loader takes, so a hidden or output bias is asserted to end within a unit
+    of its clip's bound.
+
+    Sabotage: dropping `clip_`'s bias clamp turned this red; so did clamping
+    the biases to `SUM_MAX` alone, doubling `LR_MAX`, and refusing `LR_MAX`
+    itself."""
+    out = tmp_path / "run"
+    args = arguments(small_shard, out)
+    args[args.index("--lr") + 1] = repr(LR_MAX)
+    args[args.index("--epochs") + 1] = "2"
+    main(args)
+    assert sorted(path.name for path in out.iterdir()) == sorted(OUTPUTS)
+    state = torch.load(out / "model.pt")
+    model = Model(*SHAPE)
+    model.load_state_dict(state)
+    near = [
+        (layer.bias.abs() > SUM_MAX + WEIGHT_MIN * layer.in_features - 1).any()
+        for layer in (model.h1, model.h2, model.out)
+    ]
+    assert any(near)
 
 
 def test_agreement_is_the_networks_distance_from_the_model_on_the_first_reads(
@@ -206,14 +238,21 @@ def test_a_network_trained_to_one_score_evaluates_every_position_at_it(
 
 def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
     """Catches the log disagreeing with the run it records: it opens with the
-    settings and the records kept, logs each epoch, and closes with the
-    network file's SHA-256 and how far the file's evaluations lie from
-    those of the model in `model.pt`, which quantizes to the file.
+    settings, the shards, the filter and the records kept, logs each epoch,
+    and closes with the network file's SHA-256 and how far the file's
+    evaluations lie from those of the model in `model.pt`, which quantizes to
+    the file.
+
+    ⚠️ A flag taken the wrong way round moves the records kept only on a
+    shard holding what it names, so the shard is asserted to hold positions
+    in check and captures.
 
     Sabotage: taking the digest of all but the file's first byte turned this
     red; so did writing the file a byte short, quantizing at twice the scale,
-    reading the agreement's model at one more centipawn a unit, and taking
-    `--keep-in-check` or `--keep-captures` the wrong way round."""
+    reading the agreement's model at one more centipawn a unit, taking
+    `--keep-in-check` or `--keep-captures` the wrong way round, logging the
+    shards by name alone, leaving the filter out of the log, and a
+    `--max-score` default a unit past the evaluations."""
     lines = [json.loads(line) for line in (constant / "log.jsonl").read_text().splitlines()]
     first, last = lines[0], lines[-1]
     l1, l2, l3 = SHAPE
@@ -229,6 +268,9 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
         "lam": 1.0,
         "device": "cpu",
     }
+    assert first["shards"] == [str(constant.parent / "shard.bin")]
+    assert first["filter"] == {"in_check": False, "capture": False, "max_score": 29_999}
+    assert small_records.in_check.any() and small_records.capture.any()
     assert first["records"] == len(small_records)
     assert [line["epoch"] for line in lines[1:-1]] == list(range(EPOCHS))
     written = (constant / "network.nnue").read_bytes()
@@ -247,6 +289,21 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
     assert last["agreement"] == pytest.approx(
         {"positions": len(small_records), "mean_cp": error.mean(), "max_cp": error.max()}
     )
+
+
+@pytest.mark.parametrize("device", ["cuda", "mps"])
+def test_model_pt_holds_its_state_on_the_cpu_whatever_trained_it(small_shard, tmp_path, device):
+    """Catches `model.pt` keeping the device that trained it, which a bare
+    `torch.load` fails on where that device is missing: after a run on the
+    device, every tensor `model.pt` holds loads on the CPU. Runs only where
+    the device is."""
+    if not {"cuda": torch.cuda.is_available, "mps": torch.backends.mps.is_available}[device]():
+        pytest.skip(f"no {device} here")
+    args = arguments(small_shard, tmp_path / "run") + ["--device", device]
+    args[args.index("--epochs") + 1] = "1"
+    main(args)
+    state = torch.load(tmp_path / "run" / "model.pt")
+    assert {value.device.type for value in state.values()} == {"cpu"}
 
 
 def test_the_engine_searches_with_the_trained_network(constant):
@@ -317,9 +374,13 @@ def test_the_command_line_refuses_a_log_another_run_makes_meanwhile(
         (("--l3", "0"), "--l3 must be 1 to 128"),
         (("--batch", "0"), "--batch must be positive"),
         (("--epochs", "0"), "--epochs must be positive"),
-        (("--lr", "0"), "--lr must be positive and finite"),
-        (("--lr", "nan"), "--lr must be positive and finite"),
-        (("--lr", "inf"), "--lr must be positive and finite"),
+        (("--lr", "0"), f"--lr must be positive and at most {LR_MAX!r}"),
+        (("--lr", "nan"), f"--lr must be positive and at most {LR_MAX!r}"),
+        (("--lr", "inf"), f"--lr must be positive and at most {LR_MAX!r}"),
+        (
+            ("--lr", repr(float(np.nextafter(LR_MAX, math.inf)))),
+            f"--lr must be positive and at most {LR_MAX!r}",
+        ),
         (("--scale", "0"), f"--scale must be 1 to {SUM_SCALE}"),
         (("--scale", str(SUM_SCALE + 1)), f"--scale must be 1 to {SUM_SCALE}"),
         (("--seed", "-1"), f"--seed must be 0 to {2**64 - 1}"),
@@ -341,9 +402,10 @@ def test_the_command_line_refuses_a_setting_it_cannot_run_with(
     Sabotage: checking `--l2` against the feature transformer's limit turned
     its case red; so did leaving `--l3` or `--batch` unchecked, taking an
     `--lr` of 0, a `--seed` of -1 or a `--scale` of 0, dropping the upper
-    bound of `--lr`, `--seed`, `--scale` or λ, or λ's lower bound, and taking
-    `--scale` up to i32. Checking `--lr` as `<= 0` turned its NaN and
-    infinity cases red; dropping the device probe, all four device cases;
+    bound of `--seed`, `--scale` or λ, or λ's lower bound, and taking
+    `--scale` up to i32. Dropping `--lr`'s upper bound turned its infinity
+    case and the one past `LR_MAX` red; checking `--lr` as `<= 0`, those and
+    its NaN case; dropping the device probe, all four device cases;
     probing without reading the tensor back, the meta case; catching
     `RuntimeError` alone, the cuda:99 and hpu cases; leaving `AssertionError`
     uncaught, the cuda:99 case; and leaving `ImportError` uncaught, the hpu

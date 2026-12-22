@@ -44,6 +44,7 @@ fn generated(name: &str) -> Scratch {
     let config = GenConfig {
         name: "tiny".to_owned(),
         label_depth: 2,
+        label_nodes: None,
         hash_mb: 1,
         max_plies: 24,
         random_plies: 8..=16,

@@ -12,13 +12,15 @@ import torch
 from torch import nn
 
 from rinsai_train.features import INPUT_DIM, MAX_ACTIVE
-from rinsai_train.network import ACTIVATION_MAX, I16_MAX, WEIGHT_SHIFT, Network
+from rinsai_train.network import ACTIVATION_MAX, I16_MAX, I32_MAX, WEIGHT_SHIFT, Network
 
 WEIGHT_SCALE = 1 << WEIGHT_SHIFT
 SUM_SCALE = ACTIVATION_MAX * WEIGHT_SCALE
 WEIGHT_MIN = np.iinfo(np.int8).min / WEIGHT_SCALE
 WEIGHT_MAX = np.iinfo(np.int8).max / WEIGHT_SCALE
 ACCUMULATOR_MAX = (I16_MAX - (1 + MAX_ACTIVE) / 2) / ACTIVATION_MAX
+# The most a hidden or output layer's sum may reach, as the loader bounds it.
+SUM_MAX = I32_MAX / SUM_SCALE
 
 
 @dataclass
@@ -72,10 +74,14 @@ class Model(nn.Module):
     @torch.no_grad()
     def clip_(self) -> None:
         """Clamps every hidden and output weight to what `int8` holds at
-        `WEIGHT_SCALE` a unit, and each feature transformer output's bias, then
-        its weights, so that `quantize` and the loader take them."""
+        `WEIGHT_SCALE` a unit, and each of those layers' biases to what its sum
+        bound leaves with every weight at the widest; and each feature
+        transformer output's bias, then its weights; so that `quantize` and the
+        loader take them."""
         for layer in (self.h1, self.h2, self.out):
             layer.weight.clamp_(WEIGHT_MIN, WEIGHT_MAX)
+            room = SUM_MAX + WEIGHT_MIN * layer.in_features
+            layer.bias.clamp_(-room, room)
         bias = self.ft_bias.clamp_(-ACCUMULATOR_MAX, ACCUMULATOR_MAX)
         widest = (ACCUMULATOR_MAX - bias.abs()) / MAX_ACTIVE
         self.ft.weight.clamp_(-widest, widest)
