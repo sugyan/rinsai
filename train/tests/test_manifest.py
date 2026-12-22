@@ -79,9 +79,9 @@ def test_a_shard_listed_twice_is_refused(small_manifest, small_shard, copied):
 
 
 def test_a_shard_played_from_the_seed_and_index_of_another_is_refused(small_shard, tmp_path):
-    """Catches one seed's datasets by two builds taken together, whose games
-    are largely the same: no two shards have the same bytes, so what is held
-    out would be trained on as well.
+    """Catches one seed's datasets by two builds taken together, which can hold
+    the same games without two shards of the same bytes: what is held out
+    would be trained on as well.
 
     Sabotage: taking such a shard turned this red."""
     records = read_shard(small_shard)

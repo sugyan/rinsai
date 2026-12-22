@@ -47,8 +47,8 @@ pub(crate) fn params(seats: &[Seat<'_>; 2]) -> JsonObject {
 }
 
 impl<'a> Seat<'a> {
-    /// Refuses a network the engine would play without: one in an argument or
-    /// in another option than `EvalFile`, and one at a relative path, which the
+    /// Refuses a network the engine may play without: one in an argument or in
+    /// another option than `EvalFile`, and one at a relative path, which the
     /// engine may open from another directory than this process.
     fn new(role: &'static str, engine: &'a EngineConfig) -> Result<Self, String> {
         let refused = |e: String| format!("engine `{}`: {e}", engine.id);
@@ -160,16 +160,16 @@ mod tests {
 
     use super::*;
 
-    /// Catches an engine given its network where it does not read one, which
-    /// it plays a whole match without: in an argument, in another option than
-    /// `EvalFile`, or at a path it may look for elsewhere. No network at all,
-    /// in either spelling, is not refused.
+    /// Catches an engine given its network where it may not read it, and so may
+    /// play a whole match without it: in an argument, in another option than
+    /// `EvalFile`, or at a relative path. No network at all, in either
+    /// spelling, is not refused.
     ///
     /// Sabotage: taking a network in an argument turned this red; so did taking
     /// an `--eval-file` argument, a network in another option or a relative
     /// path, and refusing either spelling of none.
     #[test]
-    fn a_network_the_engine_would_play_without_is_refused() {
+    fn a_network_the_engine_may_play_without_is_refused() {
         let path = std::env::temp_dir().join(format!("xtask-seat-{}.nnue", std::process::id()));
         fs::write(&path, MAGIC).expect("writable");
         let network = path.display().to_string();
