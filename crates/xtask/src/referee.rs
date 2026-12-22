@@ -557,7 +557,7 @@ mod tests {
         let record = play_game(
             &mut black,
             &mut white,
-            "sfen 4k4/9/9/9/9/9/9/9/4R3K b G 1",
+            "sfen 4k4/9/4P4/9/9/9/9/9/8K b G 1",
             MAX_GAME_PLIES,
             nodes(),
         )

@@ -15,9 +15,8 @@ pub struct Ply {
     /// Recorded because the perpetual-check rule needs it for every ply inside
     /// a repetition window.
     ///
-    /// ⚠️ That is "the mover gave check" for every position a game reaches by
-    /// play, because a move may not leave its own king attacked. It is not, at
-    /// ply 1 of a hand-built root whose idle side was already in check.
+    /// That is "the mover gave check" for every position a game reaches by
+    /// play, because a move may not leave its own king attacked.
     pub gave_check: bool,
 }
 

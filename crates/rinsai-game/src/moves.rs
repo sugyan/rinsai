@@ -25,10 +25,9 @@ pub fn move_from_usi(s: &str, side: Color) -> Result<Move, shogi_usi_parser::Err
 
 /// Whether `color`'s king is currently attacked.
 ///
-/// `shogi_legality_lite` has no `is_in_check`. What it has is
-/// [`will_king_be_captured`], which asks whether the *side to move* can capture
-/// the opponent's king — so the question has to be posed from the attacker's
-/// seat, hence the flip.
+/// Asked of [`will_king_be_captured`], which answers whether the *side to move*
+/// can capture the opponent's king — so the question has to be posed from the
+/// attacker's seat, hence the flip.
 ///
 /// Note what this is not: calling `will_king_be_captured` on a position straight
 /// after a move asks whether the mover left their own king en prise, which
