@@ -33,3 +33,10 @@ names the file `<SHA-256>.nnue`, and with the verdict:
 | file | <the release's URL> |
 | games | [<the entry's title>](./STRENGTH.md#<its anchor>) |
 ```
+
+## net-8e471189
+
+| | |
+|---|---|
+| SHA-256 | `8e4711892df1f28676e6bd3389f5f33a5254b04bd6beaf5701ff304d4175b559` |
+| training | [log](./nets/8e4711892df1f28676e6bd3389f5f33a5254b04bd6beaf5701ff304d4175b559.jsonl) |
