@@ -56,10 +56,9 @@ impl std::error::Error for ImpossiblePieceCount {}
 /// three digits and `shogi_usi_parser` reads at most two, so a game past this
 /// could not round-trip through [`Game::to_usi_position`](crate::Game::to_usi_position).
 ///
-/// ⚠️ Two worse breakages sit far above and are closed by the same refusal, so
-/// neither sets this number: `shogi_core`'s hand counts a kind in a `u8` that
-/// wraps at 256 rather than refusing, and `shogi_legality_lite`'s status sums
-/// board and both hands into a `u8` as well.
+/// ⚠️ A worse breakage sits far above and is closed by the same refusal, so it
+/// does not set this number: `shogi_core`'s hand counts a kind in a `u8` that
+/// wraps at 256 rather than refusing.
 const REPRESENTABLE: u32 = 99;
 
 /// A root holding more of `kind` than a game can represent.
