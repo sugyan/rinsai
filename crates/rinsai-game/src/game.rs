@@ -1,7 +1,7 @@
 //! One game: a position, its history, and the gate every move passes through.
 
 use shogi_core::{
-    Bitboard, Color, IllegalMoveKind, Move, PartialPosition, Piece, PositionStatus, Square,
+    Bitboard, Color, Hand, IllegalMoveKind, Move, PartialPosition, Piece, PositionStatus, Square,
 };
 use shogi_legality_lite as legality;
 
@@ -12,10 +12,10 @@ use crate::moves;
 use crate::repetition::RepetitionIndex;
 use crate::types::{MoveError, Outcome, Ply, PromotionChoice, UsiMoveError, UsiPositionError};
 
-/// 詰み, if the position is already it.
+/// 詰み or stalemate, if the position is already it.
 ///
-/// `status_partial` folds stalemate into checkmate, which is right: in shogi a
-/// player with no legal move loses either way.
+/// ⚠️ `status_partial` alone does not settle it: it leaves a side whose only move
+/// would be 打ち歩詰め in progress.
 fn checkmate(position: &PartialPosition) -> Option<Outcome> {
     match legality::status_partial(position) {
         PositionStatus::BlackWins => Some(Outcome::Checkmate {
@@ -24,8 +24,20 @@ fn checkmate(position: &PartialPosition) -> Option<Outcome> {
         PositionStatus::WhiteWins => Some(Outcome::Checkmate {
             winner: Color::White,
         }),
+        PositionStatus::InProgress if !has_legal_move(position) => Some(Outcome::Checkmate {
+            winner: position.side_to_move().flip(),
+        }),
         _ => None,
     }
+}
+
+fn has_legal_move(position: &PartialPosition) -> bool {
+    let side = position.side_to_move();
+    position
+        .player_bitboard(side)
+        .any(|from| !legality::normal_from_candidates(position, from).is_empty())
+        || Hand::all_hand_pieces()
+            .any(|kind| !legality::drop_candidates(position, Piece::new(kind, side)).is_empty())
 }
 
 #[derive(Debug, Clone)]
@@ -65,8 +77,8 @@ impl Game {
     /// arrives with its outcome set.
     ///
     /// ⚠️ A root whose side to move could take the king is not refused: its
-    /// outcome is `None`, and [`Self::play`] refuses every move from it, those
-    /// [`Self::destinations`] offers included.
+    /// outcome is `None`, 詰み or not, and [`Self::play`] refuses every move
+    /// from it.
     pub fn from_position(initial: PartialPosition) -> Result<Self, UnrepresentableRoot> {
         if let Some(over) = inventory::unrepresentable(&initial) {
             return Err(over);
@@ -249,7 +261,9 @@ impl Game {
     /// separates them once a destination has been chosen.
     #[must_use]
     pub fn destinations(&self, from: Square) -> Bitboard {
-        if self.outcome.is_some() {
+        // ⚠️ `normal_from_candidates` answers even where the side to move could
+        // take the king, and `play` refuses every move there.
+        if self.outcome.is_some() || moves::in_check(self.position(), self.side_to_move().flip()) {
             return Bitboard::empty();
         }
         legality::normal_from_candidates(self.position(), from)
@@ -629,7 +643,7 @@ mod tests {
         // The rook on 5i attacks the king on 5a, and Black is to move.
         let root = game_from("sfen 4k4/9/9/9/9/9/9/9/4R3K b G 1");
         assert_eq!(root.outcome(), None);
-        assert!(!root.destinations(sq(5, 9)).is_empty());
+        assert!(root.destinations(sq(5, 9)).is_empty());
 
         let normals = Square::all().flat_map(|from| {
             Square::all()
@@ -695,9 +709,7 @@ mod tests {
     }
 
     /// Catches a mate scan that does not come back. Black is mated and holds a
-    /// pawn whose drop would mate White. A scan that settles whether that drop
-    /// is 打ち歩詰め by scanning White for mate, and White's drops by scanning
-    /// Black again, nests once for every pawn the two can drop.
+    /// pawn whose drop would mate White.
     ///
     /// ⚠️ The move is played on a thread of its own, so that this fails rather
     /// than hangs.
@@ -725,7 +737,8 @@ mod tests {
             })
         );
 
-        // What makes the fixture able to fail, asserted rather than assumed.
+        // What makes the fixture able to fail, asserted rather than assumed: the
+        // drop, and the pawns both sides hold.
         assert_eq!(
             legality::is_legal_partial(
                 game.position(),
@@ -736,6 +749,42 @@ mod tests {
             ),
             Err(IllegalMoveKind::DropPawnMate)
         );
+        assert_eq!(
+            Color::all().map(|side| game.position().hand(Piece::new(PieceKind::Pawn, side))),
+            [Some(7), Some(4)]
+        );
+    }
+
+    /// Black is not in check, and the one square its pawn may be dropped on
+    /// would make the drop 打ち歩詰め. With nothing else to play that is a loss;
+    /// with a lance in hand as well, the game goes on.
+    ///
+    /// Sabotage: drop the `InProgress` arm from `checkmate` and the first row
+    /// fails; drop the hand from `has_legal_move` and the second does.
+    #[test]
+    fn a_side_left_with_only_a_pawn_drop_mate_has_lost() {
+        let white_wins = Some(Outcome::Checkmate {
+            winner: Color::White,
+        });
+        for (hand, outcome) in [("P", white_wins), ("LP", None)] {
+            let mut game = game_from(&format!(
+                "sfen +P+P+P+P+P+P+PGG/PPPPPPPPL/7lp/7pk/9/7Kn/8g/8g/5r2s w {hand} 1"
+            ));
+            game.play(normal((4, 9), (3, 9))).expect("legal");
+            assert_eq!(game.outcome(), outcome, "{hand}");
+
+            assert!(!game.in_check());
+            assert_eq!(
+                legality::is_legal_partial(
+                    game.position(),
+                    Move::Drop {
+                        piece: Piece::new(PieceKind::Pawn, Color::Black),
+                        to: sq(1, 5),
+                    }
+                ),
+                Err(IllegalMoveKind::DropPawnMate)
+            );
+        }
     }
 
     #[test]

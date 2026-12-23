@@ -1,9 +1,8 @@
 //! The piece census: what a position holds of each kind, against what a shogi
 //! set holds and against what this crate can represent.
 //!
-//! Counted here rather than read off `shogi_legality_lite::status_partial`,
-//! which answers mate first and returns before it counts: a census that runs
-//! only for undecided positions is not a census.
+//! Counted here rather than read off `shogi_legality_lite::status_partial`: a
+//! census that runs only for undecided positions is not a census.
 
 use std::fmt;
 

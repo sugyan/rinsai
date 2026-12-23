@@ -16,15 +16,14 @@ pub struct Ply {
     /// a repetition window.
     ///
     /// That is "the mover gave check" for every position a game reaches by
-    /// play, because a move may not leave its own king attacked.
+    /// play.
     pub gave_check: bool,
 }
 
 /// How a game ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// 詰み. `status_partial` folds stalemate into this, which is right: in
-    /// shogi a player with no legal move loses either way.
+    /// 詰み, or stalemate: in shogi a player with no legal move loses either way.
     Checkmate { winner: Color },
     /// 千日手 — fourfold repetition with neither side checking throughout.
     Repetition,
@@ -153,6 +152,9 @@ pub enum UsiPositionError {
     Unrepresentable(UnrepresentableRoot),
     /// A token in the `moves` list was refused; `index` counts from the first
     /// move token.
+    ///
+    /// ⚠️ The first is refused whatever it is where the root's side to move
+    /// could take the king.
     Move {
         index: usize,
         token: String,
