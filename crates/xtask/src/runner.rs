@@ -723,6 +723,15 @@ fn check_opening(opening: &str) -> Result<(), String> {
             ));
         }
     }
+    // ⚠️ Nor is this one an ended position: the referee holds it in progress and
+    // refuses every move from it, so its side to move loses each game.
+    let mover = game.side_to_move();
+    if rinsai_game::in_check(game.position(), mover.flip()) {
+        return Err(format!(
+            "{} could take the king here, so the referee would refuse every move",
+            rinsai_game::side(mover)
+        ));
+    }
     // The engine's parser is stricter than the referee's — it bounds the piece
     // census and the kings per colour, and rejects an out-of-range SFEN move
     // number where `PartialPosition::from_usi` saturates and reports success.
@@ -957,6 +966,26 @@ mod tests {
             check_opening("startpos moves 7g7f 3c3d").is_ok(),
             "an ordinary opening still passes"
         );
+    }
+
+    /// Another line the ended-game check cannot see: the side to move could take
+    /// the king, so the referee refuses its every move.
+    ///
+    /// Sabotage: delete the check, and `check_opening` passes the first row.
+    #[test]
+    fn an_opening_whose_side_to_move_could_take_the_king_is_refused() {
+        for capturable in [
+            // Black has just played 8h3c+, and the line leaves Black to move.
+            "sfen lnsgkgsnl/1r5b1/pppppp+Bpp/6p2/9/2P6/PP1PPPPPP/7R1/LNSGKGSNL b - 4",
+            // Black is mated as well, and `outcome()` still says nothing.
+            "sfen rr2k4/9/9/9/9/9/9/9/K3L4 b - 1",
+        ] {
+            let game =
+                rinsai_game::Game::from_usi_position(capturable).expect("the referee holds it");
+            assert_eq!(game.outcome(), None, "{capturable}");
+            let refused = check_opening(capturable).expect_err("nothing to play");
+            assert!(refused.contains("could take the king"), "{refused}");
+        }
     }
 
     /// An opening outside a standard shogi set is kept out of a match by the

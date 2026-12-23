@@ -1,7 +1,7 @@
 //! One game: a position, its history, and the gate every move passes through.
 
 use shogi_core::{
-    Bitboard, Color, IllegalMoveKind, Move, PartialPosition, Piece, PositionStatus, Square,
+    Bitboard, Color, Hand, IllegalMoveKind, Move, PartialPosition, Piece, PositionStatus, Square,
 };
 use shogi_legality_lite as legality;
 
@@ -12,10 +12,10 @@ use crate::moves;
 use crate::repetition::RepetitionIndex;
 use crate::types::{MoveError, Outcome, Ply, PromotionChoice, UsiMoveError, UsiPositionError};
 
-/// 詰み, if the position is already it.
+/// 詰み or stalemate, if the position is already it.
 ///
-/// `status_partial` folds stalemate into checkmate, which is right: in shogi a
-/// player with no legal move loses either way.
+/// ⚠️ `status_partial` alone does not settle it: it leaves a side whose only move
+/// would be 打ち歩詰め in progress.
 fn checkmate(position: &PartialPosition) -> Option<Outcome> {
     match legality::status_partial(position) {
         PositionStatus::BlackWins => Some(Outcome::Checkmate {
@@ -24,8 +24,20 @@ fn checkmate(position: &PartialPosition) -> Option<Outcome> {
         PositionStatus::WhiteWins => Some(Outcome::Checkmate {
             winner: Color::White,
         }),
+        PositionStatus::InProgress if !has_legal_move(position) => Some(Outcome::Checkmate {
+            winner: position.side_to_move().flip(),
+        }),
         _ => None,
     }
+}
+
+fn has_legal_move(position: &PartialPosition) -> bool {
+    let side = position.side_to_move();
+    position
+        .player_bitboard(side)
+        .any(|from| !legality::normal_from_candidates(position, from).is_empty())
+        || Hand::all_hand_pieces()
+            .any(|kind| !legality::drop_candidates(position, Piece::new(kind, side)).is_empty())
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +75,10 @@ impl Game {
     /// The root is the one position [`Self::play`] cannot adjudicate, since
     /// nothing was played into it. A root that is already 詰み therefore
     /// arrives with its outcome set.
+    ///
+    /// ⚠️ A root whose side to move could take the king is not refused: its
+    /// outcome is `None`, 詰み or not, and [`Self::play`] refuses every move
+    /// from it.
     pub fn from_position(initial: PartialPosition) -> Result<Self, UnrepresentableRoot> {
         if let Some(over) = inventory::unrepresentable(&initial) {
             return Err(over);
@@ -245,7 +261,9 @@ impl Game {
     /// separates them once a destination has been chosen.
     #[must_use]
     pub fn destinations(&self, from: Square) -> Bitboard {
-        if self.outcome.is_some() {
+        // ⚠️ `normal_from_candidates` answers even where the side to move could
+        // take the king, and `play` refuses every move there.
+        if self.outcome.is_some() || moves::in_check(self.position(), self.side_to_move().flip()) {
             return Bitboard::empty();
         }
         legality::normal_from_candidates(self.position(), from)
@@ -417,6 +435,10 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
     use shogi_core::{IllegalMoveKind, PieceKind};
     use shogi_usi_parser::FromUsi;
 
@@ -495,8 +517,8 @@ mod tests {
     ///
     /// ⚠️ It also pins an upstream semantic that `shogi_legality_lite`'s own
     /// doc contradicts: `is_legal_partial` says "If `position` is not in
-    /// progress, no moves are considered to be legal", while its body asks for
-    /// no status at all. The day that body matches that doc, this goes red.
+    /// progress, no moves are considered to be legal", while its body does not
+    /// count the pieces. The day that body matches that doc, this goes red.
     ///
     /// Sabotage: replace the fixture with the ordinary start position, and this
     /// is the only test in the workspace that goes red — on the assertion above
@@ -545,8 +567,8 @@ mod tests {
     /// Sabotage: `REPRESENTABLE` 99 → 100, and this test is the only one red in
     /// the workspace, on the hundred row. Dropping the `unrepresentable` guard
     /// from `from_position` turns the same row red; with only the 264-pawn row
-    /// left it does not fail but panics, "attempt to add with overflow" at
-    /// `shogi_legality_lite`'s lib.rs:157.
+    /// left it does not fail but panics, "attempt to add with overflow" in
+    /// `shogi_legality_lite`'s `status_partial`.
     #[test]
     fn a_root_past_what_a_game_can_represent_is_refused() {
         for (sfen, total) in [
@@ -612,6 +634,33 @@ mod tests {
         assert_eq!(Game::startpos().outcome(), None, "an ordinary root is not");
     }
 
+    /// A root whose side to move could take the king: in progress, with no move
+    /// to play, over every normal move and every drop of the gold in hand.
+    ///
+    /// Sabotage: `shogi_legality_lite` at 0.1.3, which plays from it.
+    #[test]
+    fn a_root_that_could_take_the_king_plays_nothing() {
+        // The rook on 5i attacks the king on 5a, and Black is to move.
+        let root = game_from("sfen 4k4/9/9/9/9/9/9/9/4R3K b G 1");
+        assert_eq!(root.outcome(), None);
+        assert!(root.destinations(sq(5, 9)).is_empty());
+
+        let normals = Square::all().flat_map(|from| {
+            Square::all()
+                .flat_map(move |to| [false, true].map(|promote| Move::Normal { from, to, promote }))
+        });
+        let drops = Square::all().map(|to| Move::Drop {
+            piece: Piece::new(PieceKind::Gold, Color::Black),
+            to,
+        });
+        for mv in normals.chain(drops) {
+            assert!(
+                matches!(root.clone().play(mv), Err(MoveError::Illegal(_))),
+                "{mv:?} was played"
+            );
+        }
+    }
+
     /// A refused move must not leave a trace. Sabotage note: moving the
     /// legality check after the push fails here.
     #[test]
@@ -643,9 +692,9 @@ mod tests {
 
     #[test]
     fn a_move_that_mates_ends_the_game() {
-        // White king alone on 5a; a Black rook on the 5-file defends a gold
-        // dropped in front of the king. 頭金.
-        let mut game = game_from("sfen 4k4/9/9/9/9/9/9/9/4R3K b G 1");
+        // White king alone on 5a; a Black pawn on 5c defends a gold dropped in
+        // front of the king. 頭金.
+        let mut game = game_from("sfen 4k4/9/4P4/9/9/9/9/9/8K b G 1");
         game.play(Move::Drop {
             piece: Piece::new(PieceKind::Gold, Color::Black),
             to: sq(5, 2),
@@ -657,6 +706,85 @@ mod tests {
                 winner: Color::Black
             })
         );
+    }
+
+    /// Catches a mate scan that does not come back. Black is mated and holds a
+    /// pawn whose drop would mate White.
+    ///
+    /// ⚠️ The move is played on a thread of its own, so that this fails rather
+    /// than hangs.
+    ///
+    /// Sabotage: `shogi_legality_lite` at 0.1.3, and the wait runs out.
+    #[test]
+    fn a_mate_is_adjudicated_where_a_pawn_drop_would_mate_the_other_king() {
+        let (sent, played) = mpsc::channel();
+        thread::spawn(move || {
+            let mut game = game_from(
+                "sfen 2+R5G/3G1p2+S/p2G4+B/1l7/1kp6/L1nS5/P1KPP2+n1/1g1N+r1P2/L8 w 7Pb2snl4p 228",
+            );
+            let answer = game.play(normal((5, 8), (6, 8)));
+            // Nobody is listening once the wait has run out.
+            let _ = sent.send((answer, game));
+        });
+        let (answer, game) = played
+            .recv_timeout(Duration::from_secs(10))
+            .expect("`play` comes back");
+        assert_eq!(answer, Ok(()));
+        assert_eq!(
+            game.outcome(),
+            Some(Outcome::Checkmate {
+                winner: Color::White
+            })
+        );
+
+        // What makes the fixture able to fail, asserted rather than assumed: the
+        // drop, and the pawns both sides hold.
+        assert_eq!(
+            legality::is_legal_partial(
+                game.position(),
+                Move::Drop {
+                    piece: Piece::new(PieceKind::Pawn, Color::Black),
+                    to: sq(8, 6),
+                }
+            ),
+            Err(IllegalMoveKind::DropPawnMate)
+        );
+        assert_eq!(
+            Color::all().map(|side| game.position().hand(Piece::new(PieceKind::Pawn, side))),
+            [Some(7), Some(4)]
+        );
+    }
+
+    /// Black is not in check, and the one square its pawn may be dropped on
+    /// would make the drop 打ち歩詰め. With nothing else to play that is a loss;
+    /// with a lance in hand as well, the game goes on.
+    ///
+    /// Sabotage: drop the `InProgress` arm from `checkmate` and the first row
+    /// fails; drop the hand from `has_legal_move` and the second does.
+    #[test]
+    fn a_side_left_with_only_a_pawn_drop_mate_has_lost() {
+        let white_wins = Some(Outcome::Checkmate {
+            winner: Color::White,
+        });
+        for (hand, outcome) in [("P", white_wins), ("LP", None)] {
+            let mut game = game_from(&format!(
+                "sfen +P+P+P+P+P+P+PGG/PPPPPPPPL/7lp/7pk/9/7Kn/8g/8g/5r2s w {hand} 1"
+            ));
+            game.play(normal((4, 9), (3, 9))).expect("legal");
+            assert_eq!(game.outcome(), outcome, "{hand}");
+
+            assert!(!game.in_check());
+            assert_eq!(
+                legality::is_legal_partial(
+                    game.position(),
+                    Move::Drop {
+                        piece: Piece::new(PieceKind::Pawn, Color::Black),
+                        to: sq(1, 5),
+                    }
+                ),
+                Err(IllegalMoveKind::DropPawnMate)
+            );
+        }
     }
 
     #[test]
@@ -684,7 +812,7 @@ mod tests {
     /// resignation tests only ever put two declared endings against each other.
     #[test]
     fn an_ending_the_board_produced_survives_one_declared_after_it() {
-        let mut game = game_from("sfen 4k4/9/9/9/9/9/9/9/4R3K b G 1");
+        let mut game = game_from("sfen 4k4/9/4P4/9/9/9/9/9/8K b G 1");
         game.play(Move::Drop {
             piece: Piece::new(PieceKind::Gold, Color::Black),
             to: sq(5, 2),
@@ -908,8 +1036,7 @@ mod tests {
     /// `the_ply_a_repetition_window_opens_on_decides_the_verdict` and that
     /// one's differential twin in `rinsai-search` go red.
     /// ⚠️ Either half alone makes every window a draw instead: each on its own
-    /// fails the two perpetual-check tests here and the three outside this
-    /// crate, and none of these three.
+    /// fails the two perpetual-check tests here, and none of these three.
     #[test]
     fn a_cycle_with_one_quiet_move_is_a_draw_rather_than_a_perpetual_check() {
         let mut game = game_from("sfen 4k4/9/9/9/9/9/9/9/K7R b - 1");
