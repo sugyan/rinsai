@@ -5,6 +5,7 @@ import math
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +28,15 @@ SCORE = 300
 EPOCHS = 10
 REV = "0123456789abcdef0123456789abcdef01234567"
 EVERY = Filter(in_check=False, capture=False, max_score=MATE)
+
+
+def settings(**changes) -> Config:
+    """A run of `SHAPE` at batch 64, seed 1, `SCALE` and λ 1/2, at a
+    constant learning rate on the float model, with `changes`."""
+    l1, l2, l3 = SHAPE
+    lr = changes.get("lr", 1e-2)
+    fixed = Config(l1, l2, l3, 64, 1, lr, 1, SCALE, 0.5, "cpu", lr, 0)
+    return replace(fixed, **changes)
 
 
 def run(*args) -> subprocess.CompletedProcess:
@@ -88,7 +98,7 @@ def test_training_lowers_the_loss_each_epoch_alike_each_run(small_shard):
 
     Sabotage: dropping the optimizer's step turned this red; so did not
     seeding the model."""
-    config = Config(*SHAPE, batch=64, epochs=4, lr=1e-2, seed=1, scale=SCALE, lam=0.5, device="cpu")
+    config = settings(epochs=4, lr=1e-2, seed=1)
 
     def once() -> tuple[list[float], bytes]:
         losses = []
@@ -119,7 +129,7 @@ def test_an_epochs_loss_is_the_models_on_every_record_read_as_it_is(small_shard,
     Black to move always, swapping the score and the result, giving the
     score the whole target, and averaging the loss as if every batch were
     full."""
-    config = Config(*SHAPE, batch=64, epochs=1, lr=0.0, seed=1, scale=SCALE, lam=0.5, device="cpu")
+    config = settings(epochs=1, lr=0.0, seed=1)
     assert len(small_records) % config.batch != 0 and small_records.side_to_move.any()
     logged = []
     model = train(config, Shards([small_shard], EVERY), lambda e: logged.append(e["loss"]))
@@ -151,7 +161,7 @@ def test_training_keeps_every_hidden_and_output_weight_inside_int8(small_shard):
 
     Sabotage: dropping the clip turned this red; so did clipping before the
     step rather than after it."""
-    config = Config(*SHAPE, batch=64, epochs=2, lr=1.0, seed=1, scale=SCALE, lam=0.5, device="cpu")
+    config = settings(epochs=2, lr=1.0, seed=1)
     model = train(config, Shards([small_shard], Filter()), lambda e: None)
     for layer in (model.h1, model.h2, model.out):
         assert ((layer.weight == WEIGHT_MIN) | (layer.weight == WEIGHT_MAX)).any()
@@ -190,8 +200,8 @@ def test_shards_held_out_are_measured_and_not_trained_on(small_shard, tmp_path):
     """Catches a held-out shard reaching the training, or an epoch's loss on
     it measured on other records or on another epoch's model: a run holding
     out the first of its shards makes the network a run without that shard
-    makes, and its last epoch logs the mean loss on that shard of the model in
-    `model.pt`.
+    logs, epoch by epoch, and the epoch it keeps logs the mean loss on that
+    shard of the model in `model.pt`.
 
     ⚠️ One shard's loss is told from the other's only where they differ, and a
     shard read without the filter only where it holds what the filter skips,
@@ -215,9 +225,9 @@ def test_shards_held_out_are_measured_and_not_trained_on(small_shard, tmp_path):
         main(args)
         networks.append((directory / "run" / "network.nnue").read_bytes())
         logs.append([json.loads(x) for x in (directory / "run" / "log.jsonl").open()])
-    assert networks[0] == networks[1]
     held, alone = logs
-    assert [e["loss"] for e in held[1:-1]] == [e["loss"] for e in alone[1:-1]]
+    assert [e["loss"] for e in held[1:-2]] == [e["loss"] for e in alone[1:-1]]
+    kept_epoch = held[-2]["best_epoch"]
     assert held[0]["records"] == len(kept[1])
     assert held[0]["held_out"] == {"shards": 1, "records": len(kept[0])}
 
@@ -232,7 +242,7 @@ def test_shards_held_out_are_measured_and_not_trained_on(small_shard, tmp_path):
         wanted = torch.sigmoid(torch.from_numpy(records.score).double() / SCALE)
         losses.append(functional.binary_cross_entropy_with_logits(logit, wanted).item())
     assert losses[0] != pytest.approx(losses[1], rel=1e-3)
-    assert held[-2]["held_out_loss"] == pytest.approx(losses[0], rel=1e-6)
+    assert held[1 + kept_epoch]["held_out_loss"] == pytest.approx(losses[0], rel=1e-6)
 
 
 def test_agreement_is_the_networks_distance_from_the_model_on_the_first_reads(
@@ -253,7 +263,7 @@ def test_agreement_is_the_networks_distance_from_the_model_on_the_first_reads(
     monkeypatch.setattr(trainer, "AGREEMENT_POSITIONS", 100)
     shards = Shards([small_shard], Filter())
     assert len(shards) > trainer.AGREEMENT_POSITIONS
-    config = Config(*SHAPE, batch=64, epochs=1, lr=1e-2, seed=3, scale=SCALE, lam=0.5, device="cpu")
+    config = settings(epochs=1, lr=1e-2, seed=3)
     model = spread_model(1, *SHAPE)
     network = quantize(model, SCALE)
     batch = next(shards.batches(config.seed, 0, trainer.AGREEMENT_POSITIONS))
@@ -292,7 +302,7 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
     settings, the shards, the filter and the records kept, logs each epoch,
     and closes with the network file's SHA-256 and how far the file's
     evaluations lie from those of the model in `model.pt`, which quantizes to
-    the file.
+    the file, and of its quantization.
 
     ⚠️ A flag taken the wrong way round moves the records kept only on a
     shard holding what it names, so the shard is asserted to hold positions
@@ -303,8 +313,9 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
     reading the agreement's model at one more centipawn a unit, taking
     `--keep-in-check` or `--keep-captures` the wrong way round, logging the
     manifests by path alone or by a path cut to its name, leaving the commit,
-    torch's or numpy's version or the filter out of the log, and a
-    `--max-score` default a unit past the evaluations."""
+    torch's or numpy's version or the filter out of the log, a
+    `--max-score` default a unit past the evaluations, and logging the float
+    model's agreement as the quantization's."""
     lines = [json.loads(line) for line in (constant / "log.jsonl").read_text().splitlines()]
     first, last = lines[0], lines[-1]
     l1, l2, l3 = SHAPE
@@ -319,6 +330,8 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
         "scale": SCALE,
         "lam": 1.0,
         "device": "cpu",
+        "lr_final": 1e-2,
+        "quantized_epochs": 0,
     }
     manifest = constant.parent / "manifest.txt"
     assert first["manifests"] == [
@@ -345,6 +358,13 @@ def test_the_log_holds_the_run_and_its_networks_digest(constant, small_records):
     centipawns = forward(network, black, white, side).centipawns
     error = np.abs(logit.double().numpy() * SCALE - centipawns)
     assert last["agreement"] == pytest.approx(
+        {"positions": len(small_records), "mean_cp": error.mean(), "max_cp": error.max()}
+    )
+    with torch.no_grad():
+        views = (torch.from_numpy(black), torch.from_numpy(white), torch.from_numpy(side))
+        logit = model(*views, quantized=True)
+    error = np.abs(logit.double().numpy() * SCALE - centipawns)
+    assert last["quantized_agreement"] == pytest.approx(
         {"positions": len(small_records), "mean_cp": error.mean(), "max_cp": error.max()}
     )
 
@@ -635,3 +655,65 @@ def test_the_command_line_refuses_a_filter_that_keeps_nothing(
         with pytest.raises(SystemExit, match="the filter keeps no record"):
             main(arguments(manifest, tmp_path / "run") + extra)
         assert not (tmp_path / "run").exists()
+
+
+def test_the_learning_rate_falls_from_the_first_step_to_the_last_along_half_a_cosine():
+    """Catches the schedule missing either end or taking another shape: the
+    first step takes `lr`, the last `lr_final`, and the step a quarter of the
+    way along the cosine's value there, which a straight line misses.
+
+    Sabotage: a straight line from `lr` to `lr_final` turned this red; so did
+    counting the last step as `steps`."""
+    config = settings(lr=1.0, lr_final=0.2)
+    steps = 101
+    rates = [trainer.learning_rate(config, step, steps) for step in (0, 25, 100)]
+    quarter = 0.2 + 0.8 * (1 + math.cos(math.pi / 4)) / 2
+    assert rates == pytest.approx([1.0, quarter, 0.2], abs=1e-12)
+    assert trainer.learning_rate(config, 0, 1) == pytest.approx(0.2)
+
+
+def test_the_last_quantized_epochs_and_only_they_train_on_the_quantization(
+    small_shard, monkeypatch
+):
+    """Catches training on the quantization in epochs other than the last
+    `quantized_epochs`: every batch of those trains on it, and every other
+    batch on the float model.
+
+    Sabotage: training the first `quantized_epochs` on it turned this red; so
+    did never passing `quantized` on to the model."""
+    calls = []
+    forward = Model.forward
+
+    def spy(self, *views, quantized=False):
+        if torch.is_grad_enabled():
+            calls.append(quantized)
+        return forward(self, *views, quantized=quantized)
+
+    monkeypatch.setattr(Model, "forward", spy)
+    shards = Shards([small_shard], Filter())
+    config = settings(epochs=3, quantized_epochs=1)
+    train(config, shards, lambda e: None)
+    per_epoch = math.ceil(len(shards) / config.batch)
+    assert calls == [False] * (2 * per_epoch) + [True] * per_epoch
+
+
+def test_the_model_kept_is_the_epoch_whose_quantization_lost_least_on_the_held_out(small_shard):
+    """Catches the run keeping another epoch's model than the one whose
+    quantization lost least on the records held out, or logging another:
+    the model returned loses on them what that epoch logged, and the last
+    entry names that epoch.
+
+    ⚠️ Keeping the last epoch's would pass where the last is the best, so
+    the run is asserted to end on an epoch that is not.
+
+    Sabotage: keeping the last epoch's model turned this red; so did keeping
+    a reference to the live state rather than a copy."""
+    shards = Shards([small_shard], Filter())
+    config = settings(epochs=6, lr=0.1)
+    logged = []
+    model = train(config, shards, logged.append, shards)
+    losses = [entry["held_out_quantized_loss"] for entry in logged[:-1]]
+    best = int(np.argmin(losses))
+    assert best != config.epochs - 1
+    assert logged[-1] == {"best_epoch": best}
+    assert trainer.mean_loss(model, shards, config, True) == pytest.approx(losses[best], rel=1e-6)

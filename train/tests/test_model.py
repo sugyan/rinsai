@@ -339,3 +339,68 @@ def test_the_side_to_move_half_is_read_first():
     for side, first in ((0, 0.25), (1, 0.125)):
         layers = model.layers(black, white, torch.tensor([side]))
         assert layers.first.item() == first
+
+
+def off_step_model(seed: int) -> Model:
+    """A float32 model at the full shape with no value on a step and
+    activations spread across each clip, as training leaves one."""
+    torch.manual_seed(seed)
+    model = Model(256, 32, 32)
+    with torch.no_grad():
+        model.ft.weight.normal_(0.0, 0.05)
+        model.h1.weight.normal_(0.0, 0.1)
+        model.h2.weight.normal_(0.0, 0.3)
+        model.out.weight.uniform_(-1.9, 1.9)
+        model.h1.bias.uniform_(0.0, 0.5)
+        model.h2.bias.uniform_(0.0, 0.5)
+    model.clip_()
+    return model
+
+
+def test_the_quantized_layers_are_the_networks_on_a_model_off_its_steps(small_records):
+    """Catches `quantized_layers` reaching anything but what the network
+    `quantize` makes reaches: on a float32 model with no value on a step,
+    each layer is the integer forward pass's to float32's rounding, and the
+    output is its raw sum to a hundredth of a unit.
+
+    ⚠️ It can fail only where rounding and the floors move the layers, so the
+    float model is asserted to lie far from the network, and each layer to
+    reach both ends of its clip and mostly lie inside it.
+
+    Sabotage: rounding each hidden sum rather than flooring it turned this
+    red; so did rounding the weights in float32, leaving the feature
+    transformer's bias unrounded, and leaving the output's bias unrounded."""
+    model = off_step_model(0)
+    black, white, side = tensors(small_records)
+    ints = forward(quantize(model, SCALE), black.numpy(), white.numpy(), side.numpy())
+    with torch.no_grad():
+        layers = model.quantized_layers(black, white, side)
+        float_logit = model(black, white, side).numpy()
+    for name in ("input", "first", "second"):
+        reached = getattr(ints, name)
+        np.testing.assert_allclose(
+            getattr(layers, name).double().numpy() * ACTIVATION_MAX,
+            reached,
+            rtol=0,
+            atol=1e-4,
+            err_msg=name,
+        )
+        assert (reached == 0).any() and (reached == ACTIVATION_MAX).any(), name
+        assert ((reached > 0) & (reached < ACTIVATION_MAX)).mean() > 0.3, name
+    np.testing.assert_allclose(
+        layers.logit.double().numpy() * SUM_SCALE, ints.raw, rtol=0, atol=1e-2
+    )
+    assert np.abs(float_logit * SCALE - ints.centipawns).mean() > 10
+
+
+def test_the_quantized_layers_pass_a_gradient_to_every_parameter(small_records):
+    """Catches a rounding or a floor in `quantized_layers` stopping the
+    gradient, which would leave a layer untrained: every parameter takes a
+    gradient that is not zero.
+
+    Sabotage: using each layer's rounded weights without passing the
+    gradient through turned this red; so did the floor's."""
+    model = off_step_model(1)
+    model.quantized_layers(*tensors(small_records)).logit.sum().backward()
+    for name, parameter in model.named_parameters():
+        assert parameter.grad is not None and parameter.grad.abs().sum() > 0, name

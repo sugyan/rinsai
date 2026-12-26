@@ -7,8 +7,10 @@ float model's state, on the CPU whatever device trained it; `network.nnue`, the
 network file; and `log.jsonl`, one JSON object a line: the trainer's commit,
 what git answers for it, torch's and numpy's versions, the run's settings, its
 manifests by SHA-256, the filter and how many records it keeps; each epoch's
-mean loss, and that on the records held out; then the network's SHA-256 and how
-far its evaluations lie from the float model's.
+mean loss, and those on the records held out of the float model and of its
+quantization; the epoch kept, where records were held out; then the network's
+SHA-256 and how far its evaluations lie from the float model's and from its
+quantization's.
 
 ⚠️ A held-out loss compares runs that share λ, the scale, the filter and the
 shards held out, and no others.
@@ -17,6 +19,7 @@ shards held out, and no others.
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -58,6 +61,11 @@ class Config:
     scale: int
     lam: float
     device: str
+    lr_final: float
+    """The learning rate the last step takes, from `lr` at the first along
+    half a cosine's period."""
+    quantized_epochs: int
+    """How many of the last epochs train on `Model.quantized_layers`."""
 
 
 def target(score: torch.Tensor, result: torch.Tensor, scale: int, lam: float) -> torch.Tensor:
@@ -67,33 +75,50 @@ def target(score: torch.Tensor, result: torch.Tensor, scale: int, lam: float) ->
     return lam * torch.sigmoid(score.float() / scale) + (1 - lam) * result.float() / 2
 
 
-def batch_loss(model: Model, batch: Batch, config: Config) -> torch.Tensor:
-    """The model's mean loss on `batch`."""
+def batch_loss(model: Model, batch: Batch, config: Config, quantized: bool) -> torch.Tensor:
+    """The model's mean loss on `batch`, quantized if `quantized`."""
     device = torch.device(config.device)
-    logit = model(batch.black.to(device), batch.white.to(device), batch.side_to_move.to(device))
+    views = (batch.black.to(device), batch.white.to(device), batch.side_to_move.to(device))
+    logit = model(*views, quantized=quantized)
     wanted = target(batch.score.to(device), batch.result.to(device), config.scale, config.lam)
     return functional.binary_cross_entropy_with_logits(logit, wanted)
 
 
 @torch.no_grad()
-def mean_loss(model: Model, shards: Shards, config: Config) -> float:
-    """The model's mean loss on `shards`."""
+def mean_loss(model: Model, shards: Shards, config: Config, quantized: bool) -> float:
+    """The model's mean loss on `shards`, quantized if `quantized`."""
     batches = shards.batches(config.seed, 0, config.batch)
-    return sum(batch_loss(model, b, config).item() * len(b) for b in batches) / len(shards)
+    total = sum(batch_loss(model, b, config, quantized).item() * len(b) for b in batches)
+    return total / len(shards)
+
+
+def learning_rate(config: Config, step: int, steps: int) -> float:
+    """The learning rate of step `step` of `steps`, counting from 0."""
+    done = step / (steps - 1) if steps > 1 else 1.0
+    return config.lr_final + (config.lr - config.lr_final) * (1 + math.cos(math.pi * done)) / 2
 
 
 def train(
     config: Config, shards: Shards, log: Callable[[dict], None], held_out: Shards | None = None
 ) -> Model:
     """A model trained on `shards`, logging each epoch's mean loss, and the
-    loss on `held_out` of the model the epoch ends with."""
+    loss on `held_out` of the model the epoch ends with and of its
+    quantization. With `held_out`, the model is the epoch's whose quantization
+    lost least there, and the last entry logged names it."""
     torch.manual_seed(config.seed)
     model = Model(config.l1, config.l2, config.l3).to(config.device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
+    per_epoch = math.ceil(len(shards) / config.batch)
+    best = None
     for epoch in range(config.epochs):
+        quantized = epoch >= config.epochs - config.quantized_epochs
         total = 0.0
-        for batch in shards.batches(config.seed, epoch, config.batch):
-            loss = batch_loss(model, batch, config)
+        for i, batch in enumerate(shards.batches(config.seed, epoch, config.batch)):
+            for group in optimizer.param_groups:
+                group["lr"] = learning_rate(
+                    config, epoch * per_epoch + i, config.epochs * per_epoch
+                )
+            loss = batch_loss(model, batch, config, quantized)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -101,18 +126,28 @@ def train(
             total += loss.item() * len(batch)
         entry = {"epoch": epoch, "loss": total / len(shards)}
         if held_out:
-            entry["held_out_loss"] = mean_loss(model, held_out, config)
+            entry["held_out_loss"] = mean_loss(model, held_out, config, False)
+            entry["held_out_quantized_loss"] = mean_loss(model, held_out, config, True)
+            if best is None or entry["held_out_quantized_loss"] < best[0]:
+                state = {name: value.detach().clone() for name, value in model.state_dict().items()}
+                best = (entry["held_out_quantized_loss"], epoch, state)
         log(entry)
+    if best is not None:
+        model.load_state_dict(best[2])
+        log({"best_epoch": best[1]})
     return model
 
 
-def agreement(model: Model, network: Network, shards: Shards, config: Config) -> dict:
-    """How far `network`'s centipawns lie from the model's, on the first
-    positions the run's first epoch reads."""
+def agreement(
+    model: Model, network: Network, shards: Shards, config: Config, quantized: bool = False
+) -> dict:
+    """How far `network`'s centipawns lie from the model's, quantized if
+    `quantized`, on the first positions the run's first epoch reads."""
     batch = next(shards.batches(config.seed, 0, AGREEMENT_POSITIONS))
     device = next(model.parameters()).device
+    views = (batch.black.to(device), batch.white.to(device), batch.side_to_move.to(device))
     with torch.no_grad():
-        logit = model(batch.black.to(device), batch.white.to(device), batch.side_to_move.to(device))
+        logit = model(*views, quantized=quantized)
     passed = forward(network, batch.black.numpy(), batch.white.numpy(), batch.side_to_move.numpy())
     error = np.abs(logit.cpu().double().numpy() * config.scale - passed.centipawns)
     return {"positions": len(batch), "mean_cp": float(error.mean()), "max_cp": float(error.max())}
@@ -170,7 +205,20 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--l3", type=int, default=32)
     parser.add_argument("--batch", type=int, required=True)
     parser.add_argument("--epochs", type=int, required=True)
-    parser.add_argument("--lr", type=float, required=True)
+    parser.add_argument("--lr", type=float, required=True, help="the first step's learning rate")
+    parser.add_argument(
+        "--lr-final",
+        type=float,
+        metavar="LR",
+        help="the last step's learning rate; --lr if not given",
+    )
+    parser.add_argument(
+        "--quantized-epochs",
+        type=int,
+        default=0,
+        metavar="N",
+        help="train the last N epochs on the network as quantized",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--scale", type=int, required=True, help="centipawns per unit of the output's logit"
@@ -194,6 +242,12 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f"--{name} must be positive")
     if not 0 < args.lr <= LR_MAX:
         parser.error(f"--lr must be positive and at most {LR_MAX!r}")
+    if args.lr_final is None:
+        args.lr_final = args.lr
+    elif not 0 <= args.lr_final <= args.lr:
+        parser.error("--lr-final must be 0 to --lr")
+    if not 0 <= args.quantized_epochs <= args.epochs:
+        parser.error("--quantized-epochs must be 0 to --epochs")
     if not 0 <= args.seed < 2**64:
         parser.error(f"--seed must be 0 to {2**64 - 1}")
     # Up to `SUM_SCALE` the output's sum bound keeps it within the scaled
@@ -234,6 +288,8 @@ def main(argv: list[str] | None = None) -> None:
         scale=args.scale,
         lam=args.lam,
         device=args.device,
+        lr_final=args.lr_final,
+        quantized_epochs=args.quantized_epochs,
     )
     keep = Filter(
         in_check=not args.keep_in_check,
@@ -289,6 +345,7 @@ def main(argv: list[str] | None = None) -> None:
                 "network": "network.nnue",
                 "sha256": hashlib.sha256(written).hexdigest(),
                 "agreement": agreement(model, network, shards, config),
+                "quantized_agreement": agreement(model, network, shards, config, True),
             }
         )
 

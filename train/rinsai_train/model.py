@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional
 
 from rinsai_train.features import INPUT_DIM, MAX_ACTIVE
 from rinsai_train.network import ACTIVATION_MAX, I16_MAX, I32_MAX, WEIGHT_SHIFT, Network
@@ -65,11 +66,58 @@ class Model(nn.Module):
         second = self.h2(first).clamp(0.0, 1.0)
         return Layers(input=x, first=first, second=second, logit=self.out(second)[:, 0])
 
-    def forward(
+    def quantized_layers(
         self, black: torch.Tensor, white: torch.Tensor, side_to_move: torch.Tensor
+    ) -> Layers:
+        """`layers` as the network `quantize` makes reaches them, each rounding
+        and each hidden layer's floor passing its gradient straight through.
+
+        ⚠️ Exact while every sum stays within float32's whole numbers, 2**24."""
+
+        def steps(values: torch.Tensor, unit: int) -> torch.Tensor:
+            # Rounded in float64, as `quantize` rounds: float32 can tip a
+            # value near halfway to the other side.
+            rounded = torch.round(values.detach().double() * unit).to(values.dtype)
+            scaled = values * unit
+            return scaled + (rounded - scaled).detach()
+
+        def floor(values: torch.Tensor) -> torch.Tensor:
+            return values + (torch.floor(values) - values).detach()
+
+        table, bias = steps(self.ft.weight, ACTIVATION_MAX), steps(self.ft_bias, ACTIVATION_MAX)
+        views = [
+            functional.embedding_bag(view, table, mode="sum") + bias for view in (black, white)
+        ]
+        white_to_move = side_to_move.bool()[:, None]
+        ours = torch.where(white_to_move, views[1], views[0])
+        theirs = torch.where(white_to_move, views[0], views[1])
+        x = torch.cat([ours, theirs], dim=1).clamp(0, ACTIVATION_MAX)
+
+        def hidden(x: torch.Tensor, layer: nn.Linear) -> torch.Tensor:
+            weight, bias = steps(layer.weight, WEIGHT_SCALE), steps(layer.bias, SUM_SCALE)
+            return floor((x @ weight.T + bias) / WEIGHT_SCALE).clamp(0, ACTIVATION_MAX)
+
+        first = hidden(x, self.h1)
+        second = hidden(first, self.h2)
+        weight, bias = steps(self.out.weight, WEIGHT_SCALE), steps(self.out.bias, SUM_SCALE)
+        raw = (second @ weight.T + bias)[:, 0]
+        return Layers(
+            input=x / ACTIVATION_MAX,
+            first=first / ACTIVATION_MAX,
+            second=second / ACTIVATION_MAX,
+            logit=raw / SUM_SCALE,
+        )
+
+    def forward(
+        self,
+        black: torch.Tensor,
+        white: torch.Tensor,
+        side_to_move: torch.Tensor,
+        quantized: bool = False,
     ) -> torch.Tensor:
-        """The logits `layers` reaches."""
-        return self.layers(black, white, side_to_move).logit
+        """The logits `layers` reaches, or `quantized_layers` if `quantized`."""
+        layers = self.quantized_layers if quantized else self.layers
+        return layers(black, white, side_to_move).logit
 
     @torch.no_grad()
     def clip_(self) -> None:
