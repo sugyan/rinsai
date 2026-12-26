@@ -1,0 +1,11 @@
+{"rev": "8fdcf3fd159ab5694057f353a559af0f55f5b86c", "rev_by_git": "8fdcf3fd159ab5694057f353a559af0f55f5b86c", "torch": "2.16.0+cpu", "numpy": "2.5.5", "config": {"l1": 256, "l2": 32, "l3": 32, "batch": 16384, "epochs": 8, "lr": 0.001, "seed": 1, "scale": 600, "lam": 1.0, "device": "cpu", "lr_final": 1e-05, "quantized_epochs": 2}, "manifests": [{"path": "../data/selfplay/gen0/manifest-000000-000216.txt", "sha256": "d6216e2c63719338ba20caf5f5b55537f197f2bd79a9b40fa55fc6a529bfddde"}, {"path": "../data/selfplay/gen0/manifest-000217-000576.txt", "sha256": "6c6d591c7cf7caa220a6bea49d2f5438706427a24def846340a944b5adb4f0bf"}, {"path": "../data/selfplay/gen0/manifest-000577-000655.txt", "sha256": "5f84cd639204c3149229427a73d59c6aa861eb87dd22194a418a00d20fcd91d2"}, {"path": "../data/selfplay/gen0/manifest-000656-000740.txt", "sha256": "0babba8928d020d2c25b3f3875015ffdb9517befbc40ea9cfdda52c4ae1a09a3"}], "filter": {"in_check": true, "capture": true, "max_score": 29999}, "records": 12933163, "held_out": {"shards": 8, "records": 143895}}
+{"epoch": 0, "loss": 0.4075148382000279, "held_out_loss": 0.3789656182699735, "held_out_quantized_loss": 0.37925024173097277}
+{"epoch": 1, "loss": 0.37807768470553826, "held_out_loss": 0.37509332305839344, "held_out_quantized_loss": 0.3753285667994773}
+{"epoch": 2, "loss": 0.3754167242232193, "held_out_loss": 0.3742852046614065, "held_out_quantized_loss": 0.3750731259028332}
+{"epoch": 3, "loss": 0.37380258245329256, "held_out_loss": 0.3733128033292323, "held_out_quantized_loss": 0.37356854328175865}
+{"epoch": 4, "loss": 0.3725983558883711, "held_out_loss": 0.37305698002278215, "held_out_quantized_loss": 0.373191926834246}
+{"epoch": 5, "loss": 0.37174034698751973, "held_out_loss": 0.37314499858674244, "held_out_quantized_loss": 0.3733101513365559}
+{"epoch": 6, "loss": 0.37135875369437327, "held_out_loss": 0.3731444125326005, "held_out_quantized_loss": 0.3731425361695186}
+{"epoch": 7, "loss": 0.3710290600933553, "held_out_loss": 0.3731033950452779, "held_out_quantized_loss": 0.3730183098464816}
+{"best_epoch": 7}
+{"network": "network.nnue", "sha256": "63806d6723ce90f692d8f19bd9c3788c3f320c082f3fdd6419f0151f61cc6936", "agreement": {"positions": 4096, "mean_cp": 32.19186572119361, "max_cp": 236.1308364868164}, "quantized_agreement": {"positions": 4096, "mean_cp": 0.5213180585805048, "max_cp": 0.9990596771240234}}

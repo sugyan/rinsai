@@ -34,6 +34,13 @@ names the file `<SHA-256>.nnue`, and with the verdict:
 | games | [<the entry's title>](./STRENGTH.md#<its anchor>) |
 ```
 
+## net-63806d67
+
+| | |
+|---|---|
+| SHA-256 | `63806d6723ce90f692d8f19bd9c3788c3f320c082f3fdd6419f0151f61cc6936` |
+| training | [log](./nets/63806d6723ce90f692d8f19bd9c3788c3f320c082f3fdd6419f0151f61cc6936.jsonl) |
+
 ## net-8e471189
 
 | | |
