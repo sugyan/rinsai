@@ -1,0 +1,22 @@
+{"rev": "1cf1420cd0440adb85a6279849eb6bef12229f46", "rev_by_git": "1cf1420cd0440adb85a6279849eb6bef12229f46", "torch": "2.16.0", "numpy": "2.5.5", "config": {"l1": 256, "l2": 32, "l3": 32, "batch": 16384, "epochs": 20, "lr": 0.001, "seed": 1, "scale": 600, "lam": 1.0, "device": "cpu"}, "manifests": [{"path": "../data/selfplay/gen0/manifest-000000-000216.txt", "sha256": "d6216e2c63719338ba20caf5f5b55537f197f2bd79a9b40fa55fc6a529bfddde"}, {"path": "../data/selfplay/gen0/manifest-000217-000576.txt", "sha256": "6c6d591c7cf7caa220a6bea49d2f5438706427a24def846340a944b5adb4f0bf"}, {"path": "../data/selfplay/gen0/manifest-000577-000655.txt", "sha256": "5f84cd639204c3149229427a73d59c6aa861eb87dd22194a418a00d20fcd91d2"}, {"path": "../data/selfplay/gen0/manifest-000656-000740.txt", "sha256": "0babba8928d020d2c25b3f3875015ffdb9517befbc40ea9cfdda52c4ae1a09a3"}], "filter": {"in_check": true, "capture": true, "max_score": 29999}, "records": 12933163, "held_out": {"shards": 8, "records": 143895}}
+{"epoch": 0, "loss": 0.4075078218111163, "held_out_loss": 0.3789094430994609}
+{"epoch": 1, "loss": 0.3781887964715432, "held_out_loss": 0.37502966383680814}
+{"epoch": 2, "loss": 0.375589818358877, "held_out_loss": 0.3745794756483173}
+{"epoch": 3, "loss": 0.37401455193486893, "held_out_loss": 0.3741210030152404}
+{"epoch": 4, "loss": 0.3728097167357639, "held_out_loss": 0.37335927432943466}
+{"epoch": 5, "loss": 0.3718620012674673, "held_out_loss": 0.3744347095127057}
+{"epoch": 6, "loss": 0.37110934318538846, "held_out_loss": 0.37394518535767374}
+{"epoch": 7, "loss": 0.37051765830891, "held_out_loss": 0.37390683371506506}
+{"epoch": 8, "loss": 0.37003974762297515, "held_out_loss": 0.37373595130241016}
+{"epoch": 9, "loss": 0.36965339462983426, "held_out_loss": 0.37404875481115024}
+{"epoch": 10, "loss": 0.36933768486773194, "held_out_loss": 0.37380546483404836}
+{"epoch": 11, "loss": 0.36906317376968695, "held_out_loss": 0.37387840050861326}
+{"epoch": 12, "loss": 0.36882631623127327, "held_out_loss": 0.3740860000458282}
+{"epoch": 13, "loss": 0.36861448168159766, "held_out_loss": 0.37434149524050386}
+{"epoch": 14, "loss": 0.36844275246706965, "held_out_loss": 0.3742301176522935}
+{"epoch": 15, "loss": 0.36828477625922607, "held_out_loss": 0.3741798654240587}
+{"epoch": 16, "loss": 0.3681328127034724, "held_out_loss": 0.374249260065152}
+{"epoch": 17, "loss": 0.36801263274003604, "held_out_loss": 0.37453825407323293}
+{"epoch": 18, "loss": 0.3679033152905554, "held_out_loss": 0.3747025526793117}
+{"epoch": 19, "loss": 0.36778439545999053, "held_out_loss": 0.3744610498267063}
+{"network": "network.nnue", "sha256": "8e4711892df1f28676e6bd3389f5f33a5254b04bd6beaf5701ff304d4175b559", "agreement": {"positions": 4096, "mean_cp": 40.696119184140116, "max_cp": 279.04430770874023}}
