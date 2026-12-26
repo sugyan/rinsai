@@ -143,25 +143,75 @@ pub fn hand_index(
 ///
 /// ⚠️ At most [`MAX_ACTIVE`] of them only for a position within one shogi set:
 /// a hand is cut at a set's count, and the board is not.
+///
+/// Panics on a `board` of more pieces than there are squares.
 pub fn active_features(
     perspective: Color,
     king: Square,
     board: impl IntoIterator<Item = (Square, Piece)>,
     hands: [Hand; 2],
-) -> impl Iterator<Item = usize> {
-    let on_board = board
-        .into_iter()
-        .filter_map(move |(square, piece)| board_index(perspective, king, piece, square));
-    let in_hand = Color::all().into_iter().flat_map(move |owner| {
+) -> ActiveFeatures {
+    let mut features = ActiveFeatures {
+        inputs: [0; MAX_LISTED],
+        len: 0,
+        next: 0,
+    };
+    for (square, piece) in board {
+        if let Some(input) = board_index(perspective, king, piece, square) {
+            features.push(input);
+        }
+    }
+    for owner in Color::all() {
         let hand = hands[owner.array_index()];
-        Hand::all_hand_pieces().flat_map(move |kind| {
+        for kind in Hand::all_hand_pieces() {
             let count = hand.count(kind).unwrap_or(0);
-            (1..=count)
-                .filter_map(move |ordinal| hand_index(perspective, king, owner, kind, ordinal))
-        })
-    });
-    on_board.chain(in_hand)
+            if let Some(first) = hand_index(perspective, king, owner, kind, 1) {
+                let held = count.min(SET[kind.array_index()]);
+                for ordinal in 0..usize::from(held) {
+                    features.push(first + ordinal);
+                }
+            }
+        }
+    }
+    features
 }
+
+/// The most inputs [`active_features`] lists: a piece on every square, and
+/// two full hands.
+const MAX_LISTED: usize = Square::NUM + 2 * HAND_SLOTS;
+
+/// The inputs [`active_features`] found, in the order it found them.
+#[derive(Clone, Debug)]
+pub struct ActiveFeatures {
+    inputs: [u32; MAX_LISTED],
+    len: usize,
+    next: usize,
+}
+
+impl ActiveFeatures {
+    fn push(&mut self, input: usize) {
+        assert!(self.len < MAX_LISTED, "more pieces than squares");
+        self.inputs[self.len] = u32::try_from(input).expect("an input below INPUT_DIM");
+        self.len += 1;
+    }
+}
+
+impl Iterator for ActiveFeatures {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let input = *self.inputs[..self.len].get(self.next)?;
+        self.next += 1;
+        Some(input as usize)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.len - self.next;
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for ActiveFeatures {}
 
 #[cfg(test)]
 mod tests {
@@ -350,5 +400,29 @@ mod tests {
         assert_eq!(ordinal(PieceKind::Rook, 3), None);
         assert_eq!(ordinal(PieceKind::ProRook, 1), ordinal(PieceKind::Rook, 1));
         assert_eq!(ordinal(PieceKind::King, 1), None);
+    }
+
+    /// A hand holding more of a kind than a set does activates what a set's
+    /// count does: 20 pawns as 18, and 3 rooks as 2.
+    ///
+    /// Sabotage: drop the cut at a set's count in `active_features` and this
+    /// fails.
+    #[test]
+    fn a_hand_past_a_set_is_cut_at_the_sets_count() {
+        let hand = |pawns, rooks| {
+            let mut hand = Hand::new();
+            for (kind, n) in [(PieceKind::Pawn, pawns), (PieceKind::Rook, rooks)] {
+                for _ in 0..n {
+                    hand = hand.added(kind).expect("a hand kind");
+                }
+            }
+            hand
+        };
+        let king = Square::SQ_5I;
+        let inputs = |hand| -> Vec<usize> {
+            active_features(Color::Black, king, [], [hand, Hand::new()]).collect()
+        };
+        assert_eq!(inputs(hand(20, 3)), inputs(hand(18, 2)));
+        assert_eq!(inputs(hand(18, 2)).len(), 20);
     }
 }

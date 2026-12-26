@@ -310,7 +310,7 @@ mod tests {
         }
     }
 
-    const ACCUMULATOR_WIDTHS: [usize; 11] = [1, 7, 8, 9, 15, 16, 17, 33, 36, 256, 257];
+    const ACCUMULATOR_WIDTHS: [usize; 12] = [1, 7, 8, 9, 15, 16, 17, 33, 36, 145, 256, 257];
 
     /// `Backend::Scalar` hands each operation to its scalar function with the
     /// arguments in order. Every x86_64 CI runner detects AVX2, so no other
@@ -378,12 +378,14 @@ mod tests {
 
     /// An update, with zero to [`MAX_CHANGED`] columns either way, matches the
     /// scalar code's at every width, and writes every output; and so does a
-    /// refresh of zero to [`MAX_ACTIVE`] columns. The update is also tried at
-    /// the accumulator's bound.
+    /// refresh of zero to more than twice [`MAX_ACTIVE`] columns, at a width
+    /// of whole held blocks of vectors, more vectors and a tail among the
+    /// rest. The update is also tried at the accumulator's bound.
     ///
     /// Sabotage: on AVX2, drop the update's or the refresh's scalar tail, have
-    /// the update subtract an added column, or skip the refresh's copy of the
-    /// bias, and this fails. On NEON, under qemu-aarch64: subtract an added
+    /// the update subtract an added column, skip the refresh's copy of the
+    /// bias, have it stop after its first batch of columns, or skip the
+    /// vectors past its held blocks, and this fails. On NEON, under qemu-aarch64: subtract an added
     /// column, or skip the copy of the bias, and this fails.
     #[test]
     fn an_update_and_a_refresh_match_the_scalar_code() {
@@ -410,10 +412,16 @@ mod tests {
                 }
 
                 let bias: Vec<i16> = values(&mut rng, width, -100, 100);
-                let columns: Vec<Vec<i16>> = (0..MAX_ACTIVE)
-                    .map(|_| values(&mut rng, width, -800, 800))
+                let columns: Vec<Vec<i16>> = (0..2 * MAX_ACTIVE + 1)
+                    .map(|_| values(&mut rng, width, -400, 400))
                     .collect();
-                for count in [0, 1, rng.below(MAX_ACTIVE + 1), MAX_ACTIVE] {
+                for count in [
+                    0,
+                    1,
+                    rng.below(MAX_ACTIVE + 1),
+                    MAX_ACTIVE,
+                    2 * MAX_ACTIVE + 1,
+                ] {
                     let columns = columns[..count].iter().map(Vec::as_slice);
                     let mut expected = vec![0; width];
                     scalar::refresh(&mut expected, &bias, columns.clone());

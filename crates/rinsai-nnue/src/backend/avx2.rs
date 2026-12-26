@@ -11,6 +11,7 @@ use std::arch::x86_64::{
 };
 
 use super::{Blocks, Layers, scalar, tails};
+use crate::MAX_ACTIVE;
 use crate::network::{ACTIVATION_MAX, Activations, WEIGHT_SHIFT};
 
 pub(crate) const I16_LANES: usize = 16;
@@ -130,17 +131,69 @@ fn update_n<const R: usize, const A: usize>(
 
 #[target_feature(enable = "avx2")]
 #[inline]
-fn refresh<'a>(out: &mut [i16], bias: &[i16], columns: impl Iterator<Item = &'a [i16]>) {
+fn refresh<'a>(out: &mut [i16], bias: &[i16], mut columns: impl Iterator<Item = &'a [i16]>) {
     out.copy_from_slice(bias);
-    let body = out.len() / I16_LANES * I16_LANES;
-    let (out_body, out_tail) = out.split_at_mut(body);
-    let (out_chunks, _) = out_body.as_chunks_mut::<I16_LANES>();
-    for column in columns {
-        let (column_body, column_tail) = column.split_at(body);
-        for (out, column) in out_chunks.iter_mut().zip(column_body.as_chunks().0) {
-            store_i16(out, _mm256_add_epi16(load_i16(out), load_i16(column)));
+    let mut batch = [&[][..]; MAX_ACTIVE];
+    loop {
+        let mut len = 0;
+        for (slot, column) in batch.iter_mut().zip(&mut columns) {
+            *slot = column;
+            len += 1;
         }
-        scalar::add(out_tail, column_tail);
+        if len == 0 {
+            break;
+        }
+        add_columns(out, &batch[..len]);
+    }
+}
+
+/// How many vectors of an accumulator [`add_columns`] keeps in registers at
+/// once.
+const HELD: usize = 8;
+
+/// Adds every one of `columns`, each as long as `out`, into `out`: `HELD`
+/// vectors of it at a time, held while every column is added.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn add_columns(out: &mut [i16], columns: &[&[i16]]) {
+    const HELD_LANES: usize = HELD * I16_LANES;
+    let held = out.len() / HELD_LANES * HELD_LANES;
+    let body = out.len() / I16_LANES * I16_LANES;
+    let (out_held, out_rest) = out.split_at_mut(held);
+    for (b, out) in out_held
+        .as_chunks_mut::<HELD_LANES>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let (out, _) = out.as_chunks_mut::<I16_LANES>();
+        let mut sums: [__m256i; HELD] = std::array::from_fn(|k| load_i16(&out[k]));
+        for column in columns {
+            let (column, _) = column[b * HELD_LANES..][..HELD_LANES].as_chunks::<I16_LANES>();
+            for (sum, column) in sums.iter_mut().zip(column) {
+                *sum = _mm256_add_epi16(*sum, load_i16(column));
+            }
+        }
+        for (out, &sum) in out.iter_mut().zip(&sums) {
+            store_i16(out, sum);
+        }
+    }
+    let (out_body, out_tail) = out_rest.split_at_mut(body - held);
+    for (v, out) in out_body
+        .as_chunks_mut::<I16_LANES>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let mut sum = load_i16(out);
+        for column in columns {
+            let (column, _) = column[held + v * I16_LANES..][..I16_LANES].as_chunks();
+            sum = _mm256_add_epi16(sum, load_i16(&column[0]));
+        }
+        store_i16(out, sum);
+    }
+    for column in columns {
+        scalar::add(out_tail, &column[body..]);
     }
 }
 
