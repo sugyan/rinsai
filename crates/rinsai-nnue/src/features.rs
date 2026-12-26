@@ -181,7 +181,7 @@ pub fn active_features(
 const MAX_LISTED: usize = Square::NUM + 2 * HAND_SLOTS;
 
 /// The inputs [`active_features`] found, in the order it found them.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ActiveFeatures {
     inputs: [u32; MAX_LISTED],
     len: usize,
@@ -204,14 +204,7 @@ impl Iterator for ActiveFeatures {
         self.next += 1;
         Some(input as usize)
     }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.len - self.next;
-        (left, Some(left))
-    }
 }
-
-impl ExactSizeIterator for ActiveFeatures {}
 
 #[cfg(test)]
 mod tests {
