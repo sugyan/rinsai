@@ -352,11 +352,11 @@ fn blocked<const V: usize>(out: &mut [u8], bias: &[i32], blocks: &Blocks, input:
     let (groups, tail) = input.as_chunks::<4>();
     let (block_chunks, _) = blocks.weights.as_chunks::<U8_LANES>();
     let (block_chunks, _) = block_chunks.as_chunks::<V>();
-    for (groups, blocks) in groups
-        .chunks(blocks.window)
-        .zip(block_chunks.chunks(blocks.window))
-    {
-        add(groups, blocks);
+    let mut start = 0;
+    while start < groups.len() {
+        let end = groups.len().min(start + blocks.window);
+        add(&groups[start..end], &block_chunks[start..end]);
+        start = end;
     }
     if !tail.is_empty() {
         let mut last = [0; 4];

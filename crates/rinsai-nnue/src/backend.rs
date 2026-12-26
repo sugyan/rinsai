@@ -548,7 +548,8 @@ mod tests {
     /// its groups of inputs would overflow `i16`. Each bias puts its row's
     /// output mid-range, so a wrong sum moves it.
     ///
-    /// Sabotage: take the widest window whatever the weights and this fails.
+    /// Sabotage: take the widest window whatever the weights, or have
+    /// `blocked` sum one group past each window in `i16`, and this fails.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_forward_pass_on_the_widest_weights_matches_the_scalar_code() {
