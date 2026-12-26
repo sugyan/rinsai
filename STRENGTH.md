@@ -28,6 +28,35 @@ it like any other.
 
 ## E3 — NNUE, first generation
 
+### Generation 0 — net-8e471189 over the material evaluation, at equal nodes — **200 pairs, no verdict**
+
+A match of a fixed length, run after the gate below to ask whether the network
+evaluates worse per node, or only costs more.
+
+```
+pairs 200 | games 400 | candidate W-D-L 244-0-156
+pent [33, 0, 90, 0, 77] | llr +2.359 | score 61.00% (elo +77.7 est)
+```
+
+| | |
+|---|---|
+| candidate, baseline, `bench` | as for the gate below |
+| control | `--nodes 300000 --gain --pairs 200`, concurrency 3: a fixed length, so the LLR stops nothing |
+| openings | `openings-v3.sfen`, seed 1, 200 distinct openings for 200 pairs, 193 of them the gate's |
+| endings | 399 checkmates, 1 入玉宣言 |
+
+The counts above were recomputed from `run.jsonl` rather than read off the
+harness's summary, and agree to the digit, LLR included.
+
+⚠️ **What this match says: at equal nodes, the network plays stronger than the
+material evaluation.** The +77.7 is a point estimate; a 95% interval on these
+pairs is about +43 to +115. On the 193 openings it shares with the gate, the
+only difference between the two runs is the candidate's budget. It decides
+nothing: the gate below is the verdict on this network.
+
+It ran on a cloud container, which CLAUDE.md permits for a fixed-node queue.
+The session supervised it throughout, and it was not interrupted.
+
 ### Generation 0 — net-8e471189 over the material evaluation, at matched work — **fail**
 
 H0 accepted at elo0 = 0 / elo1 = 10.
@@ -73,8 +102,8 @@ where how to count is decided.
 
 ⚠️ **What this fail says: at matched work, this network costs more than it
 buys.** The −78.7 is a point estimate; a 95% interval on these pairs is about
-−114 to −45, and stopping on a fail biases it downward. Whether the network
-evaluates worse per node is not measured: no game has run at equal nodes.
+−114 to −45, and stopping on a fail biases it downward. The entry above plays
+the same network at equal nodes.
 
 The LLR first crossed −2.944 at the 190th pair to land, and the three that
 landed after it took it to −3.047.
