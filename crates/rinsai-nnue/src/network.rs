@@ -32,7 +32,7 @@ use std::fmt;
 use shogi_core::Color;
 
 use crate::accumulator::Accumulator;
-use crate::backend::{Backend, Layers};
+use crate::backend::{Backend, Blocks, Layers};
 use crate::features::{INPUT_DIM, MAX_ACTIVE};
 
 pub(crate) const MAGIC: [u8; 8] = *b"RINSAINN";
@@ -101,6 +101,8 @@ pub struct Network {
     h2_weights: Box<[i8]>,
     out_bias: i32,
     out_weights: Box<[i8]>,
+    h1_blocks: Blocks,
+    h2_blocks: Blocks,
     backend: Backend,
 }
 
@@ -162,6 +164,8 @@ impl Network {
             h2_weights: &self.h2_weights,
             out_bias: self.out_bias,
             out_weights: &self.out_weights,
+            h1_blocks: &self.h1_blocks,
+            h2_blocks: &self.h2_blocks,
         }
     }
 
@@ -259,20 +263,29 @@ pub fn load_network(bytes: &[u8]) -> Result<Network, LoadError> {
             found: bytes.len(),
         });
     }
+    let ft_bias = input.i16s(l1)?;
+    let ft_weights = input.i16s(INPUT_DIM * l1)?;
+    let h1_bias = input.i32s(l2)?;
+    let h1_weights = input.i8s(l2 * 2 * l1)?;
+    let h2_bias = input.i32s(l3)?;
+    let h2_weights = input.i8s(l3 * l2)?;
+    let backend = Backend::detect();
     let network = Network {
         l1,
         l2,
         l3,
         scale,
-        ft_bias: input.i16s(l1)?,
-        ft_weights: input.i16s(INPUT_DIM * l1)?,
-        h1_bias: input.i32s(l2)?,
-        h1_weights: input.i8s(l2 * 2 * l1)?,
-        h2_bias: input.i32s(l3)?,
-        h2_weights: input.i8s(l3 * l2)?,
+        ft_bias,
+        ft_weights,
+        h1_bias,
+        h1_blocks: backend.blocks(&h1_weights, l2, 2 * l1),
+        h1_weights,
+        h2_bias,
+        h2_blocks: backend.blocks(&h2_weights, l3, l2),
+        h2_weights,
         out_bias: input.i32()?,
         out_weights: input.i8s(l3)?,
-        backend: Backend::detect(),
+        backend,
     };
     network.check_bounds()?;
     Ok(network)
@@ -783,6 +796,8 @@ mod tests {
             h2_weights: vec![0; MAX_HIDDEN * MAX_HIDDEN].into(),
             out_bias: 0,
             out_weights: vec![0; MAX_HIDDEN].into(),
+            h1_blocks: Blocks::default(),
+            h2_blocks: Blocks::default(),
             backend: Backend::detect(),
         };
         let mut accumulator = Accumulator::new(&network);
@@ -869,12 +884,10 @@ mod tests {
     /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
-    /// Sabotage: lower the hidden layers' ceiling by one, shift by 5 or by 7,
-    /// or round the hidden layers' shift to nearest, in `scalar::activate`;
-    /// round the output down; or on AVX2, read the hidden layers' rows as
-    /// columns or drop the output bias in `avx2.rs` — and this fails. Those
-    /// two in `scalar.rs` pass this test on an AVX2 machine and fail the
-    /// parity test.
+    /// Sabotage: round the output down, or in `avx2.rs` read the hidden
+    /// layers' rows as columns in `blocks` or drop the output bias, and this
+    /// fails. Those two in `scalar.rs` pass this test on an AVX2 machine and
+    /// fail the parity test.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);

@@ -28,6 +28,60 @@ it like any other.
 
 ## E3 — NNUE, first generation
 
+### Generation 0 — net-8e471189 over the material evaluation, at matched work, on faster inference — **fail**
+
+H0 accepted at elo0 = 0 / elo1 = 10.
+
+```
+pairs 918 | games 1836 | candidate W-D-L 881-2-953
+pent [234, 1, 484, 1, 198] | llr -3.015 | score 48.04% (elo -13.6 est)
+```
+
+| | |
+|---|---|
+| candidate | `dada95f` with network `8e4711892df1f28676e6bd3389f5f33a5254b04bd6beaf5701ff304d4175b559`, [net-8e471189](./NETS.md#net-8e471189) |
+| baseline | `dada95f` with no network: the material evaluation |
+| `bench` | candidate 148 634, baseline 200 401 — both read off the binary that played, with and without the network, before the run |
+| control | `--candidate-nodes 200897 --baseline-nodes 300000 --gain` (elo0 = 0 / elo1 = 10), α = β = 0.05, concurrency 3, `--max-pairs 2000` |
+| openings | `openings-v3.sfen`, seed 1, 918 distinct openings for 918 pairs |
+| endings | 1 831 checkmates, 2 千日手, 3 入玉宣言 |
+
+The counts above were recomputed from `run.jsonl` rather than read off the
+harness's summary, and agree to the digit, LLR included.
+
+**Why the budgets differ.** As for the gate below, at the cheaper inference
+of `dada95f`, before the first game:
+
+- The instrument is callgrind's instruction count, read by
+  `xtask instructions` at `dada95f`.
+- Per 300 000-node move the candidate took 1.451× the baseline's
+  instructions, over 120 positions drawn as for the gate below, from 120
+  games that again searched 9 805 positions. Resampling the 67 games the
+  positions came from gives a 95% interval of [1.410, 1.493].
+- The budget is 300 000 divided by that interval's upper end, rounded down.
+  Measured back at it, the candidate takes 0.959× the baseline's
+  instructions [0.931, 0.988].
+
+⚠️ **The ratio holds for x86_64 with AVX2**, as below. The inference made
+cheaper here is AVX2's; NEON's forward pass and update are as they were.
+
+⚠️ **Each position was counted on an empty table**, as for item 4.
+
+⚠️ **Instructions, not time**, as for 8a.
+
+⚠️ **What this fail says: at matched work, this network still costs more than
+it buys, by less than at the gate below.** The −13.6 is a point estimate; a
+95% interval on these pairs is about −29 to +2, and stopping on a fail biases
+it downward. The inference is bit-exact with the gate's, so on the 193
+openings this run shares with it the only difference is the candidate's
+budget.
+
+The LLR first crossed −2.944 at the 915th pair to land, and the three that
+landed after it took it to −3.015.
+
+It ran on a cloud container, which CLAUDE.md permits for a fixed-node queue.
+The session supervised it throughout, and it was not interrupted.
+
 ### Generation 0 — net-8e471189 over the material evaluation, at equal nodes — **200 pairs, no verdict**
 
 A match of a fixed length, run after the gate below to ask whether the network

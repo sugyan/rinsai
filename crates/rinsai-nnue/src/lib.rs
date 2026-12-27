@@ -13,5 +13,7 @@ mod network;
 pub mod testing;
 
 pub use accumulator::{Accumulator, MAX_CHANGED};
-pub use features::{INPUT_DIM, MAX_ACTIVE, active_features, board_index, hand_index};
+pub use features::{
+    ActiveFeatures, INPUT_DIM, MAX_ACTIVE, active_features, board_index, hand_index,
+};
 pub use network::{Activations, LoadError, MAX_FILE_BYTES, Network, load_network};

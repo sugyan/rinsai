@@ -23,6 +23,7 @@ const _: () = assert!(2 * ACTIVATION_MAX as i32 * -(i8::MIN as i32) <= i16::MAX 
 
 /// The dense layers of a network, as the forward pass reads them.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) struct Layers<'a> {
     pub(crate) h1_bias: &'a [i32],
     /// `h1_bias.len()` rows of `2 × l1`.
@@ -33,6 +34,21 @@ pub(crate) struct Layers<'a> {
     pub(crate) out_bias: i32,
     /// One per second-layer output.
     pub(crate) out_weights: &'a [i8],
+    /// `h1_weights` as [`Backend::blocks`] lays them out for this backend.
+    pub(crate) h1_blocks: &'a Blocks,
+    /// `h2_weights` as [`Backend::blocks`] lays them out for this backend.
+    pub(crate) h2_blocks: &'a Blocks,
+}
+
+/// A hidden layer's weights laid out for a vector backend's forward pass, or
+/// empty where it reads the rows.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub(crate) struct Blocks {
+    pub(crate) weights: Box<[i8]>,
+    /// How many of the layout's groups of inputs a lane can sum in `i16`
+    /// before it overflows, on these weights.
+    pub(crate) window: usize,
 }
 
 /// The instruction set a network's arithmetic runs on, chosen once when it is
@@ -62,6 +78,20 @@ impl Backend {
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     pub(crate) fn detect() -> Self {
         Self::Neon
+    }
+
+    /// A hidden layer's `weights`, `rows` rows of `width`, laid out as this
+    /// backend's forward pass reads them, or empty where it reads the rows.
+    pub(crate) fn blocks(self, weights: &[i8], rows: usize, width: usize) -> Blocks {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(_) => avx2::blocks(weights, rows, width),
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = (weights, rows, width);
+                Blocks::default()
+            }
+        }
     }
 
     /// `out` as `from`, with every one of `removed` taken off and every one of
@@ -240,6 +270,8 @@ mod tests {
         h2_weights: Vec<i8>,
         out_bias: i32,
         out_weights: Vec<i8>,
+        h1_blocks: Blocks,
+        h2_blocks: Blocks,
     }
 
     impl DenseLayers {
@@ -251,7 +283,10 @@ mod tests {
             let h2_bias = values(rng, l3, 0, 8192);
             let out_weights = values(rng, l3, -128, 127);
             let out_bias = rng.between(-1000, 1000);
+            let backend = Backend::detect();
             Self {
+                h1_blocks: backend.blocks(&h1_weights, l2, 2 * l1),
+                h2_blocks: backend.blocks(&h2_weights, l3, l2),
                 h1_bias,
                 h1_weights,
                 h2_bias,
@@ -269,11 +304,13 @@ mod tests {
                 h2_weights: &self.h2_weights,
                 out_bias: self.out_bias,
                 out_weights: &self.out_weights,
+                h1_blocks: &self.h1_blocks,
+                h2_blocks: &self.h2_blocks,
             }
         }
     }
 
-    const ACCUMULATOR_WIDTHS: [usize; 11] = [1, 7, 8, 9, 15, 16, 17, 33, 36, 256, 257];
+    const ACCUMULATOR_WIDTHS: [usize; 12] = [1, 7, 8, 9, 15, 16, 17, 33, 36, 145, 256, 257];
 
     /// `Backend::Scalar` hands each operation to its scalar function with the
     /// arguments in order. Every x86_64 CI runner detects AVX2, so no other
@@ -341,13 +378,16 @@ mod tests {
 
     /// An update, with zero to [`MAX_CHANGED`] columns either way, matches the
     /// scalar code's at every width, and writes every output; and so does a
-    /// refresh of zero to [`MAX_ACTIVE`] columns. The update is also tried at
-    /// the accumulator's bound.
+    /// refresh of zero to more than twice [`MAX_ACTIVE`] columns, at a width
+    /// of whole held blocks of vectors, more vectors and a tail among the
+    /// rest. The update is also tried at the accumulator's bound.
     ///
     /// Sabotage: on AVX2, drop the update's or the refresh's scalar tail, have
-    /// the update subtract an added column, or skip the refresh's copy of the
-    /// bias, and this fails. On NEON, under qemu-aarch64: subtract an added
-    /// column, or skip the copy of the bias, and this fails.
+    /// the update subtract an added column, skip the refresh's copy of the
+    /// bias, have it stop after its first batch of columns, or skip the
+    /// vectors past its held blocks, and this fails. On NEON, under
+    /// qemu-aarch64: subtract an added column, or skip the copy of the bias,
+    /// and this fails.
     #[test]
     fn an_update_and_a_refresh_match_the_scalar_code() {
         let vector = vector();
@@ -373,10 +413,16 @@ mod tests {
                 }
 
                 let bias: Vec<i16> = values(&mut rng, width, -100, 100);
-                let columns: Vec<Vec<i16>> = (0..MAX_ACTIVE)
-                    .map(|_| values(&mut rng, width, -800, 800))
+                let columns: Vec<Vec<i16>> = (0..2 * MAX_ACTIVE + 1)
+                    .map(|_| values(&mut rng, width, -400, 400))
                     .collect();
-                for count in [0, 1, rng.below(MAX_ACTIVE + 1), MAX_ACTIVE] {
+                for count in [
+                    0,
+                    1,
+                    rng.below(MAX_ACTIVE + 1),
+                    MAX_ACTIVE,
+                    2 * MAX_ACTIVE + 1,
+                ] {
                     let columns = columns[..count].iter().map(Vec::as_slice);
                     let mut expected = vec![0; width];
                     scalar::refresh(&mut expected, &bias, columns.clone());
@@ -477,17 +523,79 @@ mod tests {
         }
     }
 
+    /// A window of groups summed in `i16` is the widest the weights' magnitudes
+    /// let stay in range at a full activation: 16 groups of pairs of 8s or
+    /// −8s, since 127 × 16 × 16 ≤ 32 767 < 127 × 16 × 17, every group of
+    /// zeros, and one group of `i8::MIN`.
+    ///
+    /// Sabotage: take the widest window whatever the weights, or sum the
+    /// weights without their magnitudes, and this fails.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_window_is_the_widest_i16_holds() {
+        const GROUPS: usize = 40;
+        for (weight, window) in [(8, 16), (-8, 16), (0, GROUPS), (i8::MIN, 1)] {
+            let weights = vec![weight; 8 * 4 * GROUPS];
+            assert_eq!(
+                avx2::blocks(&weights, 8, 4 * GROUPS).window,
+                window,
+                "{weight}"
+            );
+        }
+    }
+
+    /// A forward pass on rows of `i8::MAX` and of `i8::MIN`, with every input
+    /// at its ceiling, matches the scalar code's, where a sum over two of
+    /// its groups of inputs would overflow `i16`. Each bias puts its row's
+    /// output mid-range, so a wrong sum moves it.
+    ///
+    /// Sabotage: take the widest window whatever the weights, or have
+    /// `blocked` sum one group past each window in `i16`, and this fails.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_forward_pass_on_the_widest_weights_matches_the_scalar_code() {
+        let vector = vector();
+        let mut rng = Rng::new(0x5EED_1006);
+        let (l1, l2, l3) = (256, 32, 32);
+        let mut dense = DenseLayers::random(&mut rng, l1, l2, l3);
+        let width = 2 * l1;
+        for (row, (weights, bias)) in dense
+            .h1_weights
+            .chunks_exact_mut(width)
+            .zip(&mut dense.h1_bias)
+            .enumerate()
+        {
+            let weight = if row % 2 == 0 { i8::MAX } else { i8::MIN };
+            weights.fill(weight);
+            let sum = width as i32 * i32::from(ACTIVATION_MAX) * i32::from(weight);
+            *bias = (64 << crate::network::WEIGHT_SHIFT) - sum;
+        }
+        dense.h1_blocks = Backend::detect().blocks(&dense.h1_weights, l2, width);
+        let full = vec![i16::from(ACTIVATION_MAX); l1];
+        let mut expected = Activations::default();
+        let raw = scalar::forward(&dense.layers(), &full, &full, &mut expected);
+        assert!(expected.first[..l2].iter().all(|&v| v == 64));
+        let mut got = Activations::default();
+        assert_eq!(vector.forward(&dense.layers(), &full, &full, &mut got), raw);
+        assert_eq!(got.first[..l2], expected.first[..l2]);
+    }
+
     /// A forward pass matches the scalar code's, output and every activation,
     /// on random layers of each shape, among them one whose second layer is
-    /// wider than its first and the widest the loader takes. Each layer of
-    /// each shape has an activation strictly between its clip's ends, so a
-    /// clip that cut everything would not pass.
+    /// wider than its first, the widest the loader takes, and one whose first
+    /// layer, of at most 32 rows, ends in part of a group of four inputs and
+    /// part of a vector of eight rows. Each layer of each shape has an
+    /// activation strictly between its clip's ends, so a clip that cut
+    /// everything would not pass.
     ///
     /// Sabotage: in `scalar.rs`, read the hidden layers' rows as columns, drop
     /// the output bias, or size the second layer's activations by the first's
-    /// width; or on AVX2, drop the clip's permute or the dot product's tail, or
-    /// read the rows as columns — and this fails. Make `(40, 3, 36)`
-    /// `(40, 36, 3)` and the assertion on the shapes fails.
+    /// width; or on AVX2, drop the clip's permute or the dot product's tail,
+    /// read the rows as columns in `layer` or in `blocks`, or have `blocked`
+    /// drop its last part of a group, its shift, its `min_epu8` or its
+    /// permute, or skip padding a bias short of a whole vector — and this
+    /// fails. Make `(37, 30, 31)` `(36, 30, 31)` and an assertion on the
+    /// shapes fails.
     #[test]
     fn a_forward_pass_matches_the_scalar_code() {
         let vector = vector();
@@ -497,11 +605,20 @@ mod tests {
             SIMD_SHAPE,
             (1, 1, 1),
             (40, 3, 36),
+            (37, 30, 31),
             (MAX_L1, MAX_HIDDEN, MAX_HIDDEN),
         ];
         assert!(
             shapes.iter().any(|&(_, l2, l3)| l3 > l2),
             "no shape's second layer is wider than its first"
+        );
+        assert!(
+            shapes.iter().any(|&(l1, l2, _)| 2 * l1 > 4
+                && 2 * l1 % 4 != 0
+                && 8 < l2
+                && l2 < 32
+                && l2 % 8 != 0),
+            "no shape's first layer ends in part of a group and part of a vector"
         );
         for (l1, l2, l3) in shapes {
             let mut inside = [false; 3];
