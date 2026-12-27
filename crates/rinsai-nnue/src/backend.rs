@@ -385,8 +385,9 @@ mod tests {
     /// Sabotage: on AVX2, drop the update's or the refresh's scalar tail, have
     /// the update subtract an added column, skip the refresh's copy of the
     /// bias, have it stop after its first batch of columns, or skip the
-    /// vectors past its held blocks, and this fails. On NEON, under qemu-aarch64: subtract an added
-    /// column, or skip the copy of the bias, and this fails.
+    /// vectors past its held blocks, and this fails. On NEON, under
+    /// qemu-aarch64: subtract an added column, or skip the copy of the bias,
+    /// and this fails.
     #[test]
     fn an_update_and_a_refresh_match_the_scalar_code() {
         let vector = vector();
@@ -593,8 +594,8 @@ mod tests {
     /// read the rows as columns in `layer` or in `blocks`, or have `blocked`
     /// drop its last part of a group, its shift, its `min_epu8` or its
     /// permute, or skip padding a bias short of a whole vector — and this
-    /// fails. Make `(40, 3, 36)` `(40, 36, 3)`, or `(37, 30, 31)`
-    /// `(36, 30, 31)`, and an assertion on the shapes fails.
+    /// fails. Make `(37, 30, 31)` `(36, 30, 31)` and an assertion on the
+    /// shapes fails.
     #[test]
     fn a_forward_pass_matches_the_scalar_code() {
         let vector = vector();

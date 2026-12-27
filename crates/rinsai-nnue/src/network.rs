@@ -884,12 +884,10 @@ mod tests {
     /// * output: `127 - 60 - 300` is -233, and -233 × 100 / 64 is -364 toward
     ///   zero.
     ///
-    /// Sabotage: lower the hidden layers' ceiling by one, shift by 5 or by 7,
-    /// or round the hidden layers' shift to nearest, in `scalar::activate`;
-    /// round the output down; or on AVX2, read the hidden layers' rows as
-    /// columns or drop the output bias in `avx2.rs` — and this fails. Those
-    /// two in `scalar.rs` pass this test on an AVX2 machine and fail the
-    /// parity test.
+    /// Sabotage: round the output down, or in `avx2.rs` read the hidden
+    /// layers' rows as columns in `blocks` or drop the output bias, and this
+    /// fails. Those two in `scalar.rs` pass this test on an AVX2 machine and
+    /// fail the parity test.
     #[test]
     fn a_forward_pass_matches_one_worked_by_hand() {
         let mut raw = Raw::zero(3, 3, 2);
